@@ -1,0 +1,36 @@
+# Local state, generated reports and build artifacts
+/target/
+/data/
+/out/
+/reports/
+/tools/
+*.log
+*.db
+*.db-*
+*.sqlite*
+*.gguf
+*.jar
+*.zip
+*.tar.gz
+*.pid
+
+# Credentials and local overrides
+.env
+.env.*
+*.env
+!.env.example
+*.key
+*.pem
+*.p12
+
+# Editors, caches and test dependencies
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+node_modules/
