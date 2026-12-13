@@ -1,0 +1,130 @@
+name: tracelens
+x-runtime: &runtime
+  image: eclipse-temurin:21-jdk-alpine
+  working_dir: /srv
+  user: "10001:10001"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  mem_limit: 360m
+  tmpfs:
+    - /tmp:rw,size=80m,mode=1777
+  volumes:
+    - ./target/tracelens.jar:/srv/tracelens.jar:ro
+    - ./data/repair-queue:/queue:rw
+  command: ["java","-XX:+UseSerialGC","-XX:ActiveProcessorCount=2","-Xms32m","-Xmx160m","-Duser.home=/tmp","-Dtracelens.data=/tmp/state","-jar","/srv/tracelens.jar","--server.address=0.0.0.0"]
+  depends_on:
+    mysql: {condition: service_healthy}
+    redis: {condition: service_healthy}
+  restart: unless-stopped
+x-params: &params
+  TL_MYSQL_URL: "jdbc:mysql://mysql:3306/tracelens?useSSL=false&allowPublicKeyRetrieval=true&connectTimeout=3000&socketTimeout=10000&characterEncoding=UTF-8"
+  TL_MYSQL_USER: tracelens
+  TL_MYSQL_PASSWORD: "${DB_PASS:?Run cluster-start first}"
+  TL_REDIS_PASSWORD: "${REDIS_PASS:?Run cluster-start first}"
+  TL_REDIS_HOST: redis
+  TL_LEASE_MS: "12000"
+  TL_MODEL_URL: http://model:8080
+  TL_DUET_URL: http://duet:18791
+  TL_EMBED_URL: http://embed:8080
+  TL_REPAIR_QUEUE: /queue
+services:
+  duet:
+    image: python:3.12-alpine
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges=true"]
+    environment:
+      TL_PY_BIND: 0.0.0.0
+      TL_MODEL_URL: http://model:8080
+      TL_REVIEW_URL: http://review:8080
+      TL_STRONG_URL: http://strong:8080
+    command: ["python","-IB","/app/duet.py"]
+    volumes:
+      - ./python/duet.py:/app/duet.py:ro
+      - ./python/pilot.py:/app/pilot.py:ro
+    ports: ["127.0.0.1:18791:18791"]
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:18791/health',timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    mem_limit: 96m
+    restart: unless-stopped
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: "${ROOT_PASS:?Run cluster-start first}"
+      MYSQL_DATABASE: tracelens
+      MYSQL_USER: tracelens
+      MYSQL_PASSWORD: "${DB_PASS}"
+    volumes: [sql-data:/var/lib/mysql]
+    command: ["--performance-schema=OFF","--innodb-buffer-pool-size=64M","--innodb-redo-log-capacity=32M","--max-connections=35","--table-open-cache=256","--skip-log-bin","--mysqlx=OFF"]
+    healthcheck:
+      test: ["CMD-SHELL","MYSQL_PWD=$$MYSQL_PASSWORD mysql --protocol=tcp -h127.0.0.1 -utracelens -Dtracelens -e 'SELECT 1' >/dev/null"]
+      interval: 4s
+      timeout: 5s
+      retries: 35
+    mem_limit: 580m
+    restart: unless-stopped
+  redis:
+    image: redis:7.4-alpine
+    environment:
+      REDISCLI_AUTH: "${REDIS_PASS}"
+    command: ["sh","-c","exec redis-server --save '' --maxmemory 32mb --maxmemory-policy allkeys-lru --requirepass $$REDISCLI_AUTH"]
+    healthcheck:
+      test: ["CMD-SHELL","redis-cli ping | grep -q PONG"]
+      interval: 4s
+      timeout: 3s
+      retries: 15
+    mem_limit: 96m
+    restart: unless-stopped
+  model:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    profiles: [ai]
+    command: ["-m","/models/qwen.gguf","-c","4096","-np","1","-t","3","--host","0.0.0.0","--port","8080","--alias","tracelens-qwen","--no-webui"]
+    volumes:
+      - ../tools/qwen.gguf:/models/qwen.gguf:ro
+    ports: ["127.0.0.1:18788:8080"]
+    mem_limit: 1900m
+    restart: unless-stopped
+  review:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    profiles: [council]
+    command: ["-m","/models/review.gguf","-c","4096","-np","1","-t","2","--host","0.0.0.0","--port","8080","--alias","tracelens-review","--no-webui"]
+    volumes:
+      - ../tools/review.gguf:/models/review.gguf:ro
+    ports: ["127.0.0.1:18789:8080"]
+    mem_limit: 1100m
+    restart: unless-stopped
+  strong:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    profiles: [pilot]
+    command: ["-m","/models/strong.gguf","-c","6144","-np","1","-t","4","--host","0.0.0.0","--port","8080","--alias","tracelens-strong","--no-webui"]
+    volumes: ["../tools/strong.gguf:/models/strong.gguf:ro"]
+    ports: ["127.0.0.1:18793:8080"]
+    mem_limit: 3100m
+    restart: unless-stopped
+  embed:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    profiles: [pilot]
+    command: ["-m","/models/embed.gguf","--embedding","--pooling","last","-c","2048","-b","1024","-ub","1024","-np","1","-t","2","--host","0.0.0.0","--port","8080","--alias","tracelens-embed","--no-webui"]
+    volumes: ["../tools/embed.gguf:/models/embed.gguf:ro"]
+    ports: ["127.0.0.1:18790:8080"]
+    mem_limit: 1150m
+    restart: unless-stopped
+  app-a:
+    <<: *runtime
+    environment:
+      <<: *params
+      TL_NODE: app-a
+    ports: ["127.0.0.1:8791:8787"]
+  app-b:
+    <<: *runtime
+    environment:
+      <<: *params
+      TL_NODE: app-b
+    ports: ["127.0.0.1:8792:8787"]
+volumes:
+  sql-data:
