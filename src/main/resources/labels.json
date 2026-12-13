@@ -1,0 +1,91 @@
+[
+  {
+    "file": "01.json",
+    "label": "compile",
+    "required": [
+      "L2",
+      "L5",
+      "D2"
+    ]
+  },
+  {
+    "file": "02.json",
+    "label": "compile",
+    "required": [
+      "L1"
+    ]
+  },
+  {
+    "file": "03.json",
+    "label": "jdk",
+    "required": [
+      "L2"
+    ]
+  },
+  {
+    "file": "04.json",
+    "label": "test",
+    "required": [
+      "L2",
+      "T2"
+    ]
+  },
+  {
+    "file": "05.json",
+    "label": "dependency",
+    "required": [
+      "L2"
+    ]
+  },
+  {
+    "file": "06.json",
+    "label": "unknown",
+    "required": [
+      "L1"
+    ]
+  },
+  {
+    "file": "07.json",
+    "label": "unknown",
+    "required": [
+      "L1"
+    ]
+  },
+  {
+    "file": "08.json",
+    "label": "dependency",
+    "required": [
+      "L2"
+    ]
+  },
+  {
+    "file": "09.json",
+    "label": "compile",
+    "required": [
+      "L2",
+      "L3"
+    ]
+  },
+  {
+    "file": "10.json",
+    "label": "jdk",
+    "required": [
+      "L1"
+    ]
+  },
+  {
+    "file": "11.json",
+    "label": "test",
+    "required": [
+      "L2",
+      "T2"
+    ]
+  },
+  {
+    "file": "12.json",
+    "label": "unknown",
+    "required": [
+      "L1"
+    ]
+  }
+]
