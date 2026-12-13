@@ -1,0 +1,6 @@
+{
+  "title": "失败用例 · 边界条件",
+  "log": "[INFO] 1 failure\n[ERROR] java.lang.AssertionError\n[ERROR] BUILD FAILURE",
+  "diff": "",
+  "tests": "RangeTest.emptyList\nexpected 0 actual 1"
+}

@@ -1,0 +1,6 @@
+{
+  "title": "启动失败 · 字节码版本",
+  "log": "Exception in thread main java.lang.UnsupportedClassVersionError: demo/Main has been compiled by a more recent version\nBUILD FAILURE",
+  "diff": "",
+  "tests": ""
+}

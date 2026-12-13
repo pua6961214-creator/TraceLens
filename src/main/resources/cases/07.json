@@ -1,0 +1,6 @@
+{
+  "title": "上下文缺失 · 仅有退出码",
+  "log": "Process completed with exit code 1\nBUILD FAILURE",
+  "diff": "",
+  "tests": ""
+}

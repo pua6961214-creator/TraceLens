@@ -1,0 +1,6 @@
+{
+  "title": "缺少报告 · 测试失败",
+  "log": "[ERROR] Tests run: 19, Failures: 2, Errors: 0\n[ERROR] See test reports",
+  "diff": "",
+  "tests": ""
+}

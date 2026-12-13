@@ -1,0 +1,6 @@
+{
+  "title": "流水线 · 编译目标",
+  "log": "[INFO] Using javac 17\n[ERROR] Fatal error compiling: error: release version 21 not supported\nBUILD FAILURE",
+  "diff": "+ <maven.compiler.release>21</maven.compiler.release>",
+  "tests": ""
+}

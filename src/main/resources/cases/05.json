@@ -1,0 +1,6 @@
+{
+  "title": "依赖下载 · 版本不存在",
+  "log": "[WARNING] retrying\n[ERROR] Could not find artifact dev.demo:metrics:jar:0.9.8 in central\n[ERROR] BUILD FAILURE",
+  "diff": "",
+  "tests": ""
+}

@@ -1,0 +1,6 @@
+{
+  "title": "用例失败 · 内容格式",
+  "log": "[INFO] Running TitleFormatTest\n[ERROR] Tests run: 6, Failures: 1, Errors: 0\nBUILD FAILURE",
+  "diff": "-return s.trim();\n+return s;",
+  "tests": "TitleFormatTest.stripWhitespace:18\nexpected: <hello> but was: < hello >"
+}

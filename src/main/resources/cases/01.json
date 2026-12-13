@@ -1,0 +1,6 @@
+{
+  "title": "编译失败 · 解析器方法改名",
+  "log": "[INFO] compiling 2 sources\nParser.java:5: error: cannot find symbol\n    return normalize(title);\n           ^\n  symbol:   method normalize(String)\n  location: class Parser\n[ERROR] BUILD FAILURE",
+  "diff": "@@ Parser.java @@\n- String normalize(String s) { return s.strip(); }\n+ String clean(String s) { return s.strip(); }",
+  "tests": ""
+}
