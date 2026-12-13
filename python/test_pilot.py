@@ -44,9 +44,29 @@ class PilotTests(unittest.TestCase):
             self.assertLess(sum(len(m["content"].encode()) for m in msgs),3550)
 
     def test_patch_line_must_match_failure(self):
-        req=dict(source="class Main {\n    return old();\n}",status="compile_error",expected="test",
-                 output="Main.java:2: error: cannot find symbol")
+        req=dict(source="def clean():\n    return old()\nprint(clean())",status="runtime_error",expected="test",
+                 output='  File "/tmp/main.py", line 2, in clean\nNameError: name \'old\' is not defined')
         with patch.object(pilot,"ready",return_value=True),patch.object(pilot,"completion",
-                return_value=(json.dumps(dict(line="3",replacement="return clean();",reason="fix")),{})):
+                return_value=(json.dumps(dict(line="3",replacement="print(clean_value())",reason="fix")),{})):
             with self.assertRaises(OSError):
                 pilot.patch(req)
+
+
+    def test_rename_advice_matches_deleted_symbol_and_adjacent_definition(self):
+        rows = {"L5": "NameError: name 'parse' is not defined", "D5": "-def parse(x):",
+                "D6": "+def extract(x):"}
+        req = dict(question="如何修复？用一句话。", finding={"diagnosis": "函数未定义"},
+                   evidence=rows, knowledge=[], history=[])
+        with patch.object(pilot, "ready", return_value=True), patch.object(pilot, "completion",
+                return_value=("将 extract 替换为 parse 并重新导入。", {})):
+            reply = pilot.followup(req)
+            self.assertTrue(reply["corrected"])
+            self.assertIn("从 parse 改为 extract", reply["answer"])
+            self.assertNotIn("变更记录", reply["answer"])
+            self.assertIn("核对返回值", pilot.followup(dict(req, question="怎么验证？"))["answer"])
+        facts = pilot.rename_evidence(rows)
+        self.assertEqual(pilot.check_direction("如何修复", "把 parse 改为 extract", facts),
+                         "把 parse 改为 extract")
+        self.assertIsNone(pilot.rename_evidence(dict(rows, D6="+def extract(y):")))
+        self.assertIsNone(pilot.rename_evidence(dict(rows, D5="-def another(x):")))
+        self.assertIsNone(pilot.rename_evidence(dict(rows, D6="", D8="+def extract(x):")))

@@ -1,5 +1,5 @@
 'use strict';
-// node council-check.cjs [http://127.0.0.1:8791] [http://127.0.0.1:8792]
+// node council-check.cjs [8887] [peer-port]
 // For a single disposable instance, supply only its URL or port.
 const {chromium}=require('playwright-core');
 const assert=require('node:assert/strict');
@@ -13,11 +13,11 @@ function origin(input){
  assert(['127.0.0.1','localhost','[::1]'].includes(u.hostname),'Use a local test node');
  return u.origin;
 }
-const A=origin(process.argv[2]||process.env.TL_BASE||'8791');
-const B=origin(process.argv[3]||process.env.TL_PEER||(process.argv[2]||process.env.TL_BASE?A:'8792'));
+const A=origin(process.argv[2]||process.env.TL_BASE||'8887');
+const B=origin(process.argv[3]||process.env.TL_PEER||A);
 const marker='TL'+randomUUID().replaceAll('-','').slice(0,12);
-const noteTitle='Parser · normalize 改名后出现 cannot find symbol · '+marker;
-const noteBody='Parser.java 报 cannot find symbol，若方法 normalize(String) 已改为 clean(String)，应同步修改 normalize(title) 调用，再编译并运行解析器测试。 '+marker;
+const noteTitle='Python · 函数改名后仍调用旧名称 · '+marker;
+const noteBody="parser.py 报 NameError: name 'normalize' is not defined。若函数 normalize 已改为 clean，应同步修改 heading 内的 normalize(title) 调用，再运行解析器测试。 "+marker;
 const reports=path.join(__dirname,'reports');
 const errors=[];
 const jobURL=(host,id)=>host+'/api/jobs/'+id;
@@ -113,7 +113,7 @@ async function cleanUp(note){
  try{
   const p=await newPage(browser);
   await p.goto(A);
-  await p.locator('#sample option[value="1"]').waitFor({state:'attached'});
+  await p.locator('#sample option[value="0"]').waitFor({state:'attached'});
   await p.click('#library');
   await p.click('#addNote');
   await p.fill('#noteName',noteTitle);
@@ -127,10 +127,10 @@ async function cleanUp(note){
   await p.click('#libraryClose');
   await p.click('#new');
   await p.selectOption('#mode','council');
-  await p.selectOption('#sample','1');
-  assert.match(await p.inputValue('#name'),/解析器方法改名/);
+  await p.selectOption('#sample','0');
+  assert.match(await p.inputValue('#name'),/函数改名/);
   assert.match(await p.inputValue('#log'),/normalize/);
-  await p.fill('#name','双模型复核 · 解析器方法改名');
+  await p.fill('#name','双模型复核 · Python 函数改名后仍调用旧名称');
   const task=await submit(p,'#send',A+'/api/jobs?mode=council');
   const id=task.id;
   assert.match(id,/^[a-f0-9-]{36}$/i);
@@ -143,7 +143,7 @@ async function cleanUp(note){
   await verifyJob(other,B,id);
   const history=await get(jobURL(B,id)+'/history');
   checkTrace(history,note);
-  const one=await ask(other,B,id,'无法解析的方法叫什么？请简短回答。',1);
+  const one=await ask(other,B,id,'未定义的函数叫什么？请简短回答。',1);
   await p.reload();
   await p.locator('.answer').first().waitFor();
   assert.equal(await p.locator('.answer').first().textContent(),one.answer);
@@ -159,7 +159,7 @@ async function cleanUp(note){
   assert(!privateNotes.length,'Another personal note matched. Use an isolated test database for exporting.');
   fs.mkdirSync(reports,{recursive:true});
   await other.evaluate(()=>window.scrollTo(0,0));
-  await other.screenshot({path:path.join(reports,'council-live.png'),fullPage:true,mask:[other.locator('#jobs')],maskColor:'#122334'});
+  await other.screenshot({path:path.join(reports,'council-live.png'),fullPage:true,style:'#jobs, #count {opacity:0 !important}'});
   await other.setViewportSize({width:390,height:844});
   assert(await other.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),'Mobile horizontal overflow');
   assert.deepEqual(errors,[]);

@@ -1,12 +1,13 @@
-Set-Location -LiteralPath $PSScriptRoot
-foreach ($name in @('server','qwen','review','duet','strong','embed')){
-    $file="data/$name.pid"
-    if(Test-Path $file){
-        $parts=(Get-Content $file -First 1).Split(' ')
-        $p=Get-Process -Id ([int]$parts[0]) -ErrorAction SilentlyContinue
-        if($p -and $p.StartTime.Ticks -eq [long]$parts[1] -and $p.ProcessName -in 'java','llama-server','python','python3'){
-            Stop-Process -Id $p.Id
-            $p.WaitForExit(8000) | Out-Null
-        }
-    }
+$ErrorActionPreference='Stop'
+$data=Join-Path $PSScriptRoot 'data'
+$path=Join-Path $data 'python-api.json'
+if (!(Test-Path -LiteralPath $path)){Write-Output 'No managed server.'; return}
+$record=Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+if($record.token -notmatch '^[a-f0-9]{32}$'){throw 'Invalid server record.'}
+$flag=Join-Path $data ('stop-'+$record.token)
+[IO.File]::WriteAllText($flag,'stop')
+for($n=0;$n -lt 45;$n++){
+    if (!(Test-Path -LiteralPath $path)){Write-Output 'TraceLens stopped.';return}
+    Start-Sleep -Milliseconds 400
 }
+throw 'Shutdown not confirmed. Inspect data/api.err.log.'

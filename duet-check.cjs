@@ -1,44 +1,81 @@
-const {chromium}=require('playwright-core'),assert=require('node:assert/strict'),fs=require('fs');
+'use strict';
+// node duet-check.cjs [8887] [peer-port]
+const {chromium}=require('playwright-core');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const {setTimeout:sleep}=require('node:timers/promises');
+
+function origin(input){
+ const u=new URL(/^\d+$/.test(input)?'http://127.0.0.1:'+input:input);
+ assert(['127.0.0.1','localhost','[::1]'].includes(u.hostname),'Use a local test node');
+ return u.origin;
+}
+const A=origin(process.argv[2]||'8887'),B=origin(process.argv[3]||A);
+const reports=path.join(__dirname,'reports');
+const errors=[];
+
+async function history(host,id){
+ const response=await fetch(host+'/api/jobs/'+id+'/history',{signal:AbortSignal.timeout(12000)});
+ assert.equal(response.status,200);
+ return response.json();
+}
+async function open(browser,url){
+ const page=await browser.newPage({viewport:{width:1440,height:1000}});
+ page.on('pageerror',error=>errors.push(error.message));
+ await page.goto(url);
+ await page.locator('#sample option[value="0"]').waitFor({state:'attached'});
+ return page;
+}
+
 (async()=>{
-const browser=await chromium.launch({channel:'chrome',headless:true});
-try{
-const p=await browser.newPage({viewport:{width:1440,height:1000}});
-p.on('pageerror',e=>{console.error(e.message);process.exitCode=1});
-const base='http://127.0.0.1:8791/';
-await p.goto(base);
-await p.locator('#new').waitFor({timeout:10000});
-await p.click('#new');
-await p.selectOption('#mode','duet');
-const fixture=JSON.parse(fs.readFileSync('reports/duet-final.json')).cases[4].input;
-await p.fill('#name','双角色诊断 · 方法改名后的编译失败');
-for (const k of ['log','diff','tests'])await p.fill('#'+k,fixture[k]);
-const submitted=p.waitForResponse(r=>r.url().includes('jobs?mode=duet')&&r.request().method()==='POST');
-await p.click('#send');
-const id=(await (await submitted).json()).id;console.log('id',id);
-await p.waitForURL('**/#'+id);
-await p.locator('.step.read_log').waitFor({timeout:15000});
-const start=Date.now();
-while(!(await (await fetch(base+'api/jobs/'+id+'/history')).json()).some(e=>e.name==='analyst')){
- assert.ok(Date.now()-start<55000);await new Promise(r=>setTimeout(r,125));
-}
-{
- await p.getByText('暂停',{exact:true}).click();
- await p.locator('.step.pause').waitFor({timeout:6000});
- await p.getByText('继续',{exact:true}).click();
-}
-await p.locator('.step.done').waitFor({timeout:95000});
-await p.goto('http://127.0.0.1:8792/#'+id);
-await p.locator('.step.done').waitFor({timeout:10000});
-await p.locator('.rolecard').first().waitFor({timeout:5000});
-assert.equal(await p.locator('.step.analyst').count(),1);
-assert.ok(await p.locator('.step.reviewer').count()>=1);
-console.log(await p.locator('#board').innerText());
-const res=await fetch(base+'api/jobs/'+id+'/history');const hist=await res.json();
-console.log(hist.map(e=>e.name));fs.writeFileSync('reports/duet-replay.json',JSON.stringify({id,history:hist},null,2));
-assert.ok(hist.some(x=>x.name==='pause') && hist.some(x=>x.name==='resume'));
-assert.ok(hist.findIndex(x=>x.name==='analyst')<hist.findIndex(x=>x.name==='pause'));
-await p.screenshot({path:'reports/duet-replay.png',fullPage:true});
-await p.setViewportSize({width:390,height:844});
-assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
-}finally{await browser.close()}
+ const browser=await chromium.launch({channel:'chrome',headless:true});
+ try{
+  const p=await open(browser,A);
+  await p.click('#new');
+  await p.selectOption('#mode','duet');
+  await p.selectOption('#sample','0');
+  assert.match(await p.inputValue('#log'),/NameError: name 'normalize'/);
+  await p.fill('#name','双角色诊断 · Python 函数改名');
+  const [response]=await Promise.all([
+   p.waitForResponse(r=>r.url()===A+'/api/jobs?mode=duet'&&r.request().method()==='POST'),
+   p.click('#send')
+  ]);
+  assert(response.ok(),'Submit failed: '+response.status());
+  const {id}=await response.json();
+  assert.match(id,/^[a-f0-9-]{36}$/i);
+  console.log('Duet job',id);
+  await p.waitForURL(A+'/#'+id);
+  await p.locator('.step.read_log').waitFor({timeout:15000});
+  const deadline=Date.now()+120000;
+  while(true){
+   const h=await history(A,id);
+   assert(!['failed','cancel','done'].includes(h.at(-1)?.name),'Task ended before pause');
+   if(h.some(e=>e.name==='analyst'))break;
+   assert(Date.now()<deadline,'Timed out waiting for analyst');
+   await sleep(125);
+  }
+  await p.locator('#controls').getByText('暂停',{exact:true}).click();
+  await p.locator('.step.pause').waitFor();
+  await p.locator('#controls').getByText('继续',{exact:true}).click();
+  await p.locator('.step.done').waitFor({timeout:200000});
+
+  // Always replay in a fresh context, even if both URLs point to one process.
+  const peer=await open(browser,B+'/#'+id);
+  await peer.locator('.step.done').waitFor();
+  await peer.locator('.rolecard').first().waitFor();
+  assert.equal(await peer.locator('.step.analyst').count(),1);
+  assert.ok(await peer.locator('.step.reviewer').count()>=1);
+  const hist=await history(B,id);
+  const at=name=>hist.findIndex(e=>e.name===name);
+  assert(at('analyst')>=0&&at('pause')>at('analyst')&&at('resume')>at('pause'));
+  assert.equal(hist.at(-1).name,'done');
+  fs.mkdirSync(reports,{recursive:true});
+  await peer.screenshot({path:path.join(reports,'duet-replay.png'),fullPage:true,
+                         style:'#jobs, #count { opacity: 0 !important; }'});
+  await peer.setViewportSize({width:390,height:844});
+  assert(await peer.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),'Mobile horizontal overflow');
+  assert.deepEqual(errors,[]);
+  console.log('Verified pause, resume and replay',B+'/#'+id);
+ }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

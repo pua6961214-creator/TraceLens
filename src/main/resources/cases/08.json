@@ -1,6 +1,0 @@
-{
-  "title": "误导信息 · 依赖拉取中断",
-  "log": "[INFO] Build started\n[ERROR] Could not transfer artifact org.sample:demo:pom:1.2 from mirror\nProcess completed with exit code 1",
-  "diff": "- void runMain() {}\n+ void run() {}",
-  "tests": ""
-}

@@ -1,78 +1,59 @@
-<div align="center">
-
 # TraceLens
 
-**Trace a failed Java build back to the evidence. Check a proposed fix in a fresh container.**
+**A local CI investigation workbench built with Python, FastAPI, LangChain and LangGraph.**
 
-[![CI](https://github.com/pua6961214-creator/TraceLens/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/pua6961214-creator/TraceLens/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-078573)](LICENSE)
-![Java 21](https://img.shields.io/badge/Java-21-173047)
-![Python 3.11](https://img.shields.io/badge/Python-3.11-173047)
+[简体中文](README_ZH.md) · [Examples](examples/README.md) · [Architecture](docs/architecture.md) · [Deployment](docs/deployment.md) · [Evaluation](docs/evaluation.md) · [Development](docs/development.md)
 
-**English** · [简体中文](README_ZH.md) · [Examples](examples/README.md) · [Architecture](docs/architecture.md) · [Deployment](docs/deployment.md) · [Evaluation](docs/evaluation.md)
+Submit a build log, an optional diff and a test report. TraceLens follows the evidence, records disagreements between models and links the final diagnosis to the original lines. A separate repair workflow checks proposed Python edits against expected output in disposable Docker containers.
 
-</div>
+![Evidence and a recorded investigation](docs/images/diagnosis.png)
 
-TraceLens is a local web workbench for investigating CI failures. Give it a build log, a Git diff and an optional test report. It shows which lines the agents used, where they disagreed and why the investigation stopped. A separate repair workflow can test edits to a single `Main.java` against expected output.
+## Try the workbench
 
-## A fix that compiled and still failed
+On Windows with Python 3.12 and the Python launcher installed, double-click [start.cmd](start.cmd). The launcher sets up a missing virtual environment and opens [the workbench](http://127.0.0.1:8887/). Use [stop.cmd](stop.cmd) to stop the managed API.
 
-A call to `oldSum(2, 3)` broke the build. The first edit called the right method, but it printed **−1**. A second edit replaced subtraction with addition. Three isolated checks later, the program printed **5**. [Try the same example →](examples/README.md)
-
-[![TraceLens showing the original failure, rejected output and verified change to the sum method](docs/images/repair.png)](examples/README.md)
-
-## Quick start
-
-**JDK 21 and Maven 3.9** are enough for a first diagnosis. Maven downloads dependencies on the first build. Rules mode runs without model weights, a hosted API key or Docker.
+For a foreground process, run the following in a new virtual environment with Python 3.12 from the repository root.
 
 ```sh
-git clone https://github.com/pua6961214-creator/TraceLens.git
-cd TraceLens
-mvn -B clean package
-java -jar target/tracelens.jar
+python -m pip install -r requirements.txt
+python python/app.py
 ```
 
-1. Open [127.0.0.1:8787](http://127.0.0.1:8787/). The web interface is in Simplified Chinese.
-2. Click **新建诊断** (new diagnosis), choose **规则基线** (rules), select the parser rename example and click **开始诊断** (start).
-3. Compare `L2` and `L5` in the compiler log with `D2` in the diff. The method declaration changed, but one caller kept the old name.
+Open **新建诊断** → **规则基线** and select the Python function rename. Follow the NameError on L4 back to the deleted declaration on D2. This first investigation only needs SQLite and the installed Python packages. The responsive interface is in Chinese. The [examples](examples/README.md) include equivalent API requests. Explore the [local API](http://127.0.0.1:8887/docs) or [health flags](http://127.0.0.1:8887/api/health).
 
-For two agents, retrieval and Java repair, follow the [full setup guide](docs/deployment.md). The supplied launchers target Windows x64, Python 3.11, WSL 2 and Docker. Model weights download separately.
+## How it works
 
-## How the agents investigate
+| Component | Responsibility |
+| --- | --- |
+| [Web UI](web/) and [FastAPI](python/app.py) | Launch, pause, resume, cancel and retry jobs. Replay ordered events over SSE. Export reports and inspect model disagreements. |
+| [LangChain adapter](python/models.py) and [tools](python/evidence.py) | Call local OpenAI-compatible models. Restrict tool input to submitted material and check every cited line. |
+| [LangGraph diagnosis](python/diagnosis.py) | Route analyst and reviewer turns, request more evidence, stop when judgments stabilize and validate the draft. The dynamic mode has a four-round limit. |
+| [Knowledge and follow-ups](python/memory.py) | Combine lexical scores with optional 1024-dimensional embeddings, cache note vectors and tie follow-ups to the selected job. |
+| [LangGraph repair](python/repair.py) and [Docker worker](python/sandbox_worker.py) | Validate the original program, request a bounded one-line patch and check the result in a new container. Stop after at most three proposals. |
+| [Storage](python/store.py) | Save events and graph state together in SQL. Recover expired leases and reject late writes. Redis helps wake workers in the two-node setup. |
 
-| Step | What happens | Where to look |
-| --- | --- | --- |
-| Collect evidence | AgentScope exposes read-only tools for the supplied log, patch and test report. Each tool preserves line references. | [Agent.java](src/main/java/dev/tracelens/Agent.java) |
-| Compare findings | An analyst and a reviewer vote independently, request missing evidence and record unresolved questions on a shared board. The planner stops on agreement, stagnation or a four-round limit. | [PilotPlanner.java](src/main/java/dev/tracelens/PilotPlanner.java) |
-| Select a model | The Python router tries local Ministral and Qwen endpoints, reports fallback and limits the context sent on each turn. | [pilot.py](python/pilot.py) |
-| Retrieve notes | Search combines words and 1,024-dimensional Qwen embeddings. Title and error signals rerank matches. Keyword search works without the embedding service. | [VectorIndex.java](src/main/java/dev/tracelens/VectorIndex.java) |
-| Review the result | The UI streams events over SSE. The report retains cited lines and flags rule corrections. Follow-up questions use recent turns and older summaries. | [Web UI](src/main/resources/static/) |
+## Enable model-assisted features
 
-<details>
-<summary>View a diagnosis that stopped with an unresolved disagreement</summary>
+Use the [deployment guide](docs/deployment.md) to reuse running inference endpoints or start the [optional model services](compose.models.yaml). The API, model servers, Docker verification worker and databases have independent lifecycles. Model weights are downloaded separately. The API and both agent workflows run in Python. Node.js 20+ is optional for the [MCP bridge](mcp/stdio.mjs) and integration checks.
 
-![The planner requests a Git diff and stops when two consecutive rounds add no evidence](docs/images/diagnosis.png)
+- **Pilot** chooses online models, requests tools and keeps disagreements visible. Two turns by a single backend do not count as independent agreement.
+- **Repair** accepts one Python file and a stdout expectation. Run the [two-error example](examples/repair/main.py) and inspect each change before downloading the corrected file. A matching example does not establish correctness on unseen inputs.
+- **Local cluster** runs two application processes on ports 8891 and 8892 with a separate MySQL database and Redis. The standalone SQLite history stays independent. Both applications listen on loopback.
 
-The two roles did not reach consensus. The evidence check identified a compile failure. The trace keeps the differing votes alongside the final finding.
+![Repair trace and Python verification](docs/images/repair.png)
 
-</details>
+## Checks
 
-## Pick a runtime
+Run the unit suite from the activated environment. With the local API running, exercise event replay, request deduplication, the MCP bridge and the labelled fixtures.
 
-| Runtime | Storage and services | Use it for |
-| --- | --- | --- |
-| [Standalone](docs/deployment.md) | Spring Boot, SQLite | First run, rules, job history and replay |
-| [Two local nodes](compose.yaml) | MySQL leases, Redis wake-ups and heartbeats | Idempotent delivery and checkpoint recovery on one host |
-| [Full stack](docs/deployment.md) | Two nodes, Python router, four local model servers and a separate Docker worker | Model collaboration, hybrid retrieval, follow-ups and repair |
+```sh
+python -m pytest -q
+node integration.mjs
+node evaluate.mjs rules
+```
 
-The [MCP stdio bridge](mcp/stdio.mjs) also exposes tools for working with diagnosis jobs. See [architecture](docs/architecture.md) for the component diagram and [development](docs/development.md) for automated checks.
-
-## Scope and safeguards
-
-- **Local use only.** The workbench has no multi-tenant authentication. Keep ports on loopback and remove secrets before submitting logs or source.
-- **Bounded repair.** Submit one Java file and expected stdout. The worker tests the original, then up to three single-line edits in disposable, network-disabled containers. It leaves your repository untouched.
-- **Review the evidence.** Passing one output assertion only covers that case. Read the patch and run the project's own test suite. [What was tested](docs/evaluation.md)
+See [evaluation](docs/evaluation.md) for scope, optional Docker checks and follow-up tests. Use trusted local inputs and remove secrets from logs. This is a single-user development tool with no public authentication layer.
 
 ## License and credits
 
-[MIT](LICENSE) covers the TraceLens code. Third-party dependencies and separately downloaded models retain their own licenses. Built with [AgentScope Java](https://github.com/agentscope-ai/agentscope-java). [AgentDuet](https://github.com/zhongqi-nku/AgentDuet) inspired the collaboration pattern and documentation layout.
+The TraceLens code is distributed under the [MIT license](LICENSE). Dependencies and separately downloaded models retain their own licenses. [AgentDuet](https://github.com/zhongqi-nku/AgentDuet) inspired the collaboration pattern and documentation layout.

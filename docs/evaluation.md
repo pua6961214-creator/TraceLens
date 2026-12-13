@@ -1,54 +1,56 @@
-# What the tests demonstrate
+# Evaluating TraceLens
 
-[Project](../README.md) · [简体中文](../README_ZH.md) · [Reproduce the examples](../examples/README.md) · [Test commands](development.md)
+[Project](../README.md) · [简体中文](../README_ZH.md) · [Setup and CI](development.md)
 
-There are three different questions here. Does the code pass its regression tests? Can a real execution recover from a particular failure? How accurately does it diagnose unseen builds? This repository has evidence for the first two. It does not contain an independent benchmark of the third.
+Start the [local workbench](development.md#run-the-workbench) and open a second terminal in the repository root. Use the same virtual environment and port in both terminals. The scripts default to `127.0.0.1:8887`. They create jobs, and repeated runs can overwrite reports under `reports/`. Use a development database and review reports for sensitive material before sharing.
 
-## Repeatable checks
+## Reproduce the rules checks
 
-| Layer | Result on the Windows reference machine | How to repeat |
-| --- | --- | --- |
-| Java 21 | 27 tests passed, no skips | `mvn -B clean package` |
-| Python 3.11 | 25 passed with real Docker checks enabled | Set `TL_RUN_SANDBOX_TESTS=1` and run `py -3.11 -B -m unittest discover -s python -v` |
-| Packaged workbench | HTTP 200, SQLite ready. The [rename fixture](../src/main/resources/cases/01.json) returned `compile` with references `L2`, `L5` and `D2` | [Submit via HTTP](../examples/README.md) |
+```sh
+node integration.mjs
+node evaluate.mjs rules
+python python/compare.py --out py-rules
+python python/scorecard.py py-rules
+```
 
-The default Python run skips the container integration test. The optional GitHub Actions Docker job uses a Linux host instead of the Windows WSL launcher. See the [workflow](../.github/workflows/ci.yml) for the exact steps.
+| Check | Observed on a local Windows run with SQLite |
+| --- | --- |
+| [HTTP, SSE and MCP](../integration.mjs) | Twenty concurrent submissions with the same key returned one job ID. A changed payload returned HTTP 409. After the first event, the client resumed and received the remaining five events in order. All three MCP tools passed and the bridge rejected repair submissions. |
+| [Labelled cases](../evaluate.mjs) | All 12 jobs completed. All 12 labels matched and each report included every [required citation](../cases/labels.json). |
+| [Python examples](../python/compare.py) | All eight jobs completed and matched their labels, including two cases where `unknown` was expected. |
 
-## Recorded full-stack runs
+These results describe regression fixtures used during development. Estimating accuracy on unseen builds requires a separate held-out set.
 
-These are individual runs on a Windows host with two Spring Boot instances, MySQL, Redis, a local Python router, Ministral and Qwen chat models, Qwen3 embeddings and a Docker verification worker. Model responses, latency and the number of rounds may vary.
+## Local migration checks
 
-### The first edit failed the output check
+On Windows with Python 3.12, the Docker opt-in suite passed 58 tests and 23 subtests. The optional browser check with two nodes recorded a three-round investigation with a label conflict. The final rule check linked L4 to D2. The repair example ran three versions, moving from a runtime error to an output mismatch to a passing result of 5. The browser also downloaded the corrected file and found the temporary Chinese note about database connection pool exhaustion using an English query. These are observations from individual runs with local model endpoints. Timing, proposed patches and model votes can vary.
 
-The input was [Main.java](../examples/repair/Main.java) with [expected output 5](../examples/repair/expected.txt). The worker used a fresh container for every check.
+The fault drill used a dedicated MySQL and Redis pair. After the first worker lost its lease, the second attempt finished the graph with just one logged read. A stale write was rejected. A job completed while Redis was offline, and the Redis status recovered after restart.
 
-| Source | Compiler and stdout | Verification time in this run |
-| --- | --- | ---: |
-| Original | Cannot resolve `oldSum` | 1,235 ms |
-| First edit | Compiles, prints `-1` | 1,125 ms |
-| Second edit | Compiles, prints `5` | 1,203 ms |
+## Read the reports
 
-[View the patch and all three checks](images/repair.png). These timings refer to the verification steps alone. A separate already-correct submission passed immediately with zero patches. The test covers a single output assertion. There is no repository-wide build or merge.
+- `reports/evaluation-rules.json` records each verdict, required citation coverage, event names and elapsed time. The evaluator exits unsuccessfully if a case fails, has the wrong label or misses a required citation. For [case 01](../cases/01.json), expect `compile` with log lines `L2`, `L5` and diff line `D2`.
+- `reports/py-rules.json` includes the input cases and full event history. The comparison script runs six fixed Python examples in a temporary directory and adds two inconclusive logs. It accepts no user-supplied programs. It checks final labels and reports incomplete jobs separately.
+- `reports/py-rules.md` is the [scorecard](../python/scorecard.py). Mean duration covers successful jobs, including queue time and client polling. A timeout means polling ended while the server could still be working. Use `--timeout` on the comparison script to change the default 720-second limit per job.
 
-### What happens when the models disagree?
+## Compare models
 
-The analyst and reviewer examined the [parser example](../src/main/resources/cases/01.json). After requesting the diff, they still differed at round four. The planner stopped repeated reasoning, kept the disagreement visible and recorded the rule-checked classification. [View the plan](images/diagnosis.png).
+With the local model endpoints configured, check [health](http://127.0.0.1:8887/api/health) for `qwen` and `pilot`, then run the same fixtures through each mode.
 
-The [dialogue test](../python/pilot_dialogue_verify.py) sent five follow-ups across alternating nodes. The fifth reply included an earlier-turn summary in its sources. This checks history continuity and context selection. It cannot guarantee that every generated statement is correct.
+```sh
+python python/compare.py --modes rules agent pilot --out comparison
+python python/scorecard.py comparison
+```
 
-### Retrieval, fallback and recovery
+Inspect `plan` or `opinion` events for model proposals, `route` for the selected backend, and `guard` for additional evidence requests or corrections. A correct final label can follow an incorrect proposal. Compare the two separately and record model availability when interpreting differences.
 
-| Experiment | Observation | Reproduction path |
-| --- | --- | --- |
-| Cross-language retrieval | The query `connection pool timeout` ranked the temporary Chinese note “数据库连接池耗尽” first, with cosine similarity 0.6581. | [Browser check](../pilot-check.cjs) |
-| Model fallback | With the primary route unavailable in an isolated test process, a Qwen route responded. | [Routing implementation](../python/pilot.py) and [tests](../python/test_pilot.py) |
-| Duplicate submission | 20 concurrent deliveries with the same key to the two local nodes produced one job ID. | [Cluster exercise](../cluster-test.mjs) |
-| Worker interruption | After one worker was paused, the other took over from the saved checkpoint. The job completed on attempt two. | [Cluster exercise](../cluster-test.mjs) |
+## Optional end-to-end checks
 
-Run fault-injection scripts only in a dedicated development cluster. They interrupt containers. The two nodes share a single host, database and Redis service. This experiment measures local recovery, with no claim about cross-host availability.
+| Command | Prerequisites and scope |
+| --- | --- |
+| `python python/pilot_dialogue_verify.py` | Use a model-enabled test workspace with only built-in notes. Checks five follow-ups, stored history and the earlier-turn summary. Add `--peer-port` with a second port to alternate between nodes sharing the database. |
+| `python python/pilot_dialogue_verify.py --fallback-only` | Requires a working backup model. Simulates an unavailable primary endpoint within the test process. |
+| `python python/pilot_verify.py retry` | Run the [Docker worker](development.md#exercise-docker-isolation) with `python python/sandbox_worker.py` in another terminal and enable a local model. The fixture expects a runtime error, an output mismatch and a passing revision. Use `pass` to check that correct code receives no edit. A pass covers one output assertion. |
+| `python tests/cluster_check.py --web` | Requires both [cluster nodes](../cluster.py) running. Checks cross-node deduplication, shared history and event replay. |
 
-## Interpreting the results
-
-The [built-in cases](../src/main/resources/cases/) are development fixtures. Some were used to tune the deterministic checks. Count model proposals, guard corrections and final verdicts separately when evaluating new data. A system verdict can be correct even if an agent's initial explanation was wrong.
-
-Screenshots show synthetic examples with the history list masked. Fresh runs produce local records under `data/` or in MySQL. Raw logs, conversation exports, credentials and downloaded weights are excluded from the repository.
+For fault testing, use a dedicated development cluster with both Python nodes stopped and no active jobs. `python tests/cluster_check.py --inject` exercises lease expiry and checkpoint recovery, then **stops and restarts the cluster's Redis container** to verify that MySQL can still deliver jobs.

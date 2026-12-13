@@ -1,72 +1,98 @@
 # How TraceLens runs a job
 
-TraceLens has two separate workflows. A **diagnosis** reads submitted CI artifacts and produces a finding with line references. A **repair** compiles a copy of one Java file, proposes edits and checks the output. A diagnosis never launches a repair automatically.
+TraceLens runs two independent Python workflows. A **diagnosis** reads submitted CI text and returns a finding with line references. A **repair** checks a copy of `main.py` against expected standard output. Only an explicit `mode=repair` request starts a repair.
 
-## Runtime
+## Runtime and ownership
 
-The [Spring Boot application](../src/main/java/dev/tracelens/TraceLens.java) serves the [web workbench](../src/main/resources/static/index.html), accepts jobs and runs two workers per instance. The diagram shows the full configuration. A local rules-only run needs just the application and SQLite.
+[FastAPI](../python/app.py) serves the [web workbench](../web/index.html) and starts two job workers per process. A local rules run needs only the application and SQLite. The dotted connections show optional services.
+
+```mermaid
+flowchart LR
+    UI["Web workbench"] -->|"HTTP"| API["FastAPI"]
+    MCP["MCP stdio bridge"] -.-> API
+    API -->|"SSE replay"| UI
+    API <-->|"submit, control, read"| SQL[("SQLite or MySQL")]
+    API -.->|"wake up"| Redis["Redis"]
+    Redis -.-> Workers["Python workers"]
+    Workers <-->|"claim, checkpoint, finish"| SQL
+    Workers --> Diagnosis["Diagnosis graph"]
+    Workers --> Repair["Repair graph"]
+    Diagnosis --> Tools["Read-only evidence tools"]
+    Diagnosis --> Memory["Notes and follow-up context"]
+    API -->|"ask"| Memory
+    Memory <--> SQL
+    Memory -.-> Embeddings["Embedding endpoint"]
+    Diagnosis -.-> Chat["LangChain ChatOpenAI"]
+    Memory -.-> Chat
+    Repair -.-> Chat
+    Chat -.-> Models["Local model endpoints"]
+    Repair <-->|"file queue"| Broker["Verification worker"]
+    Broker --> Docker["Fresh Python container"]
+```
+
+- **LangChain** supplies the [evidence tools](../python/evidence.py), the [chat client](../python/models.py) and the [embedding interface](../python/memory.py). The chat adapter passes a response schema when requested, limits concurrent calls and records token counts and latency.
+- **LangGraph** runs two compiled `StateGraph` workflows in the worker process. Each uses a typed state and conditional edges. The graph chooses which node may run next. A model can request an available observation or propose an edit. The Python nodes validate and perform those actions.
+- **SQL** stores submitted material, job status, graph snapshots, ordered events, reports, notes and chat turns. [Store.record](../python/store.py) commits an event and its JSON snapshot in one transaction. The application owns checkpointing. On resume, the worker invokes the graph with the saved state and the entry edge follows its `phase`.
+
+## Decisions inside the graphs
+
+The diagram follows a fresh `pilot` diagnosis and a separate repair. Each arrow represents a decision or transition. Both paths can resume at a saved node.
 
 ```mermaid
 flowchart TD
-    UI["Browser or HTTP client"] --> API["Spring WebFlux API"]
-    MCP["MCP stdio bridge"] --> API
-    API --> DB[("SQLite or MySQL")]
-    DB -->|"events"| API
-    API -->|"server-sent events"| UI
-    API -.->|"cluster wake-up"| Redis["Redis"]
-    Redis -.-> Worker["Java worker"]
-    Worker <-->|"claim, checkpoint, complete"| DB
-    Worker -->|"diagnosis"| Agent["AgentScope Harness"]
-    Agent -->|"Pilot opinions"| Router["Python inference router"]
-    Agent --> Memory["Note retrieval"]
-    Memory --> DB
-    Memory --> Embed["Optional embedding model"]
-    Worker -->|"repair"| Repair["Java repair loop"]
-    Repair -->|"patch proposal"| Router
-    Router --> Models["Local chat models"]
-    Repair <-->|"file queue"| Broker["Host verification worker"]
-    Broker --> Sandbox["One disposable container per check"]
+    subgraph Pilot["Pilot diagnosis"]
+        Log["Read log and retrieve notes"] --> Plan["Plan round"]
+        Plan --> Read["Read pending artifacts and prepare context"]
+        Read --> Analyst["Analyst opinion"]
+        Analyst --> Reviewer["Reviewer opinion"]
+        Reviewer --> Board{"Merge requests and compare evidence"}
+        Board -->|"new probe or another round"| Plan
+        Board -->|"stop"| Verify["Check draft against rules"]
+        Verify -->|"missing evidence"| Extra["Read remaining artifact"]
+        Extra --> Verify
+        Verify -->|"valid citations"| Report["Save finding, evidence and guide"]
+    end
+    subgraph Repair["Python repair"]
+        Source["Original main.py"] --> Check{"Check in Docker"}
+        Check -->|"failure with budget left"| Propose["Request a one-line edit"]
+        Propose --> Apply{"Validate edit"}
+        Apply -->|"accepted"| Check
+        Apply -->|"rejected with budget left"| Propose
+        Apply -->|"budget exhausted"| Unresolved["Unresolved"]
+        Check -->|"timeout or exhausted"| Unresolved
+        Check -->|"output matches"| Fixed["Fixed"]
+    end
 ```
 
-## Following a diagnosis
+### Diagnosis
 
-Consider a log that reports a missing `normalize` method. A diff shows its declaration was removed and a new `clean` method was added. TraceLens keeps those two changes separate so a reviewer can distinguish the old name from the new one.
+1. [`diagnosis.py`](../python/diagnosis.py) starts with `read_log`. The other tools, `read_diff` and `read_tests`, exist only when their inputs are present. Each tool returns bounded text with original line numbers. The graph rejects repeated reads and enforces a six-read ceiling. No shell or filesystem tool is registered.
+2. [`pilot.py`](../python/pilot.py) routes analyst and reviewer calls to available models, preferring different backends. The roles run sequentially. Each receives the same round's evidence and a summary of the previous round. The reviewer does not see the analyst's current conclusion. Later prompts prioritize new material and previously cited lines.
+3. The shared board combines requests and compares labels and citations. Agreement requires two distinct model names and the same known label. A test failure also needs a test reference. Pilot stops after agreement with no remaining probes, unchanged judgments and evidence, or four rounds. Without agreement the draft remains `unknown`.
+4. [`evidence.py`](../python/evidence.py) can request more evidence or correct a draft. The journal records corrections as `guard` events. Every final finding must cite a log line. In the [rename example](../cases/00.json), `L4` identifies the missing name and `D2` shows the deleted definition. A valid line ID confirms the line exists. Its relevance still needs review.
 
-1. **Read the log.** [Agent.java](../src/main/java/dev/tracelens/Agent.java) exposes three read-only tools for the supplied material. They return bounded windows with original line numbers, such as `L2` for a log, `D7` for a diff or `T4` for a test report. The harness disables built-in shell, filesystem and web tools.
-2. **Collect two opinions.** In `pilot` mode, [PilotPlanner](../src/main/java/dev/tracelens/PilotPlanner.java) requests the analyst and reviewer sequentially. In round one, both see the same source material and neither sees the other opinion. The [Python router](../python/pilot.py) prefers Ministral 3 3B for analysis and Qwen2.5-Coder 1.5B for review when both are online. It retries other available backends on transport or parsing errors and records the model used.
-3. **Choose the next observation.** Each opinion includes a label, references and a request for an available tool or a finish decision. Java checks references against material already read. The shared board combines requests, records disagreements and can select an unread artifact if the models disagree. A missing symbol can trigger `read_diff` here. The next prompts prioritize new material and previously cited lines alongside a short summary of the preceding round.
-4. **Stop and verify.** Once no probes remain, the planner can stop from round two onward. Agreement requires different model names and the same non-`unknown` label. A `test` finding also requires a test reference. The planner stops on an unchanged pair of labels, reference sets and observed sources, or at round four. Without agreement it proposes `unknown`. The [rule checks](../src/main/java/dev/tracelens/RulePlanner.java) can request additional evidence or override a proposal. The journal preserves the correction. Every final diagnosis must cite a log line.
+Other modes share the evidence checks. `rules` uses deterministic checks alone. `qwen` adds a model review after validation. `council` fixes the discussion at two rounds. [`duet`](../python/duet.py) runs an analyst followed by a reviewer on a shared model. `agent` and `ollama` use the single-agent path.
 
-The four-round limit applies to Pilot discussion. The enclosing harness has a separate six-step budget. A valid reference confirms the source exists. A reviewer still needs to check whether it supports the explanation.
+### Retrieval and follow-up
 
-### Notes and follow-up questions
+[`memory.py`](../python/memory.py) ranks notes by lexical signals and optional cosine similarity. SQL caches document vectors by note ID and a fingerprint of the embedding version and indexed text. Retrieval falls back to keywords when embeddings are unavailable. Notes provide context, while citations must point to submitted evidence. Follow-up questions use the completed diagnosis, nearby diff lines and recent job history. A stale turn count returns HTTP 409.
 
-[Memory](../src/main/java/dev/tracelens/Memory.java) combines keyword matches and optional cosine similarity, then reranks by error signals and title matches. [VectorIndex](../src/main/java/dev/tracelens/VectorIndex.java) caches normalized 1,024-dimensional document vectors in SQL, keyed by note ID and a fingerprint of the model version and indexed text. It scans cached vectors exactly and fills up to 12 missing entries per query. If the embedding service fails, keyword retrieval remains available. Retrieved notes provide background and cannot substitute for cited CI lines.
+### Repair
 
-Follow-up questions use the completed diagnosis, cited evidence, adjacent diff lines where available and retrieved notes. Java loads up to 30 turns for the job. Python keeps up to three recent pairs and extracts a short brief from earlier turns. The prompt budget uses UTF-8 byte estimates. Each write checks the expected turn number to detect concurrent replies.
+[`repair.py`](../python/repair.py) takes source in `log`, expected output in `tests` and an empty `diff`. It checks the original first. Up to three single-line proposals are allowed, including rejected edits. The graph tracks source hashes to reject repeated versions. A failed model proposal can end the run as `unresolved`. A verification infrastructure failure fails the job.
 
-## Job ownership and recovery
+Only [`sandbox_worker.py`](../python/sandbox_worker.py) launches Docker. The API and worker must share the same trusted queue directory. Each version enters a fresh `python:3.12-alpine` container over standard input. The container has no network or host mounts, runs as a non-root user and has a read-only root filesystem with a 40 MiB temporary filesystem. It gets one CPU, 320 MiB of memory, eight seconds for syntax checking and four seconds to run.
 
-[Store](../src/main/java/dev/tracelens/Store.java) persists job state, checkpoints and an ordered event journal. The local configuration uses a single SQLite database. The [Compose deployment](../compose.yaml) runs two application instances sharing MySQL on one host.
+`SUCCEEDED` means the workflow completed. `fixed` means the last version matched the supplied output after newline normalization and trimming trailing whitespace. An already passing original also qualifies. The [two-failure example](../examples/README.md) shows why a second input is useful.
 
-| Event | Behavior |
+## Recovery and deployment limits
+
+| Situation | Behavior |
 | --- | --- |
-| Repeat submission | The same `Idempotency-Key`, sample and mode return the same job ID. Changing the sample or mode under that key returns HTTP 409. |
-| Worker claims a job | MySQL uses `FOR UPDATE SKIP LOCKED`. Each claim increments the attempt number. Writes require a running job, a matching attempt and an unexpired lease. |
-| Worker stops responding | A new worker can reclaim the job after lease expiry and reuse committed observations. An in-flight model request or sandbox run may repeat. A third expired execution ends automatic recovery. |
-| Redis is unavailable | [ClusterBus](../src/main/java/dev/tracelens/ClusterBus.java) carries wake-ups and node heartbeats. Workers still poll MySQL for durable work. |
-| Browser reconnects | `GET /api/jobs/{id}/events` resumes after `Last-Event-ID` or the `after` query parameter. The history endpoint also supports `after`. |
+| Duplicate submission | The same `Idempotency-Key`, sample and mode return the existing job ID. Different content under that key returns HTTP 409. |
+| Concurrent workers | MySQL uses `FOR UPDATE SKIP LOCKED` for claims. A write requires the current attempt, a running job and an unexpired lease. A separate thread renews the lease. |
+| Pause or worker loss | A new claim reuses committed results. A model call or container check still in flight may repeat. An expired third attempt ends automatic recovery. |
+| Redis outage | Redis carries wake-ups and node heartbeats. Workers can still poll SQL for pending jobs. |
+| Browser reconnect | `GET /api/jobs/{id}/events` resumes from `Last-Event-ID` or `after`. The history endpoint also accepts `after`. |
 
-## Repair and execution boundaries
-
-[Repair.java](../src/main/java/dev/tracelens/Repair.java) accepts a single `Main.java` in the `log` field and expected standard output in `tests`. It checks the original program first. A failing check can lead to up to three single-line proposals, including rejected edits. Every accepted version runs in a fresh container. The original files stay untouched.
-
-The [verification worker](../python/sandbox_worker.py) receives source and expected output through a file queue. Only this host process launches Docker. It runs fixed Java 21 commands with annotation processing disabled, no network, a non-root user, a read-only root filesystem and a 40 MiB temporary filesystem. Each check has one CPU, 320 MiB of memory, eight seconds to compile and four seconds to execute.
-
-**Read the finding as well as the job status.** A completed repair job can return `unresolved`. A `fixed` result means the last program matched the supplied output after line-ending normalization and removal of trailing whitespace. This includes an original program that already passed. Additional inputs still need independent tests.
-
-## Local integrations and data
-
-The [Node.js MCP bridge](../mcp/stdio.mjs) talks to the standalone API on loopback port 8787. It exposes `submit_ci`, `get_ci_report` and `get_ci_trace`. Clients can submit text for diagnosis and read results. The bridge does not accept arbitrary URLs, local file paths or repair requests.
-
-Keep the service and queue on a trusted machine. The workbench has no per-user access control. Submitted logs, source copies, trace details and chat history can persist in SQL and appear in exported reports. Remove secrets before submission and review the configured model endpoints before sending private data.
+Use [loopback or a trusted deployment](deployment.md). The [MCP bridge](../mcp/stdio.mjs) talks to the local API on port 8887 by default. The workbench has no per-user access control. Redact secrets before submitting logs or source. Job history and exports can contain original material, retrieved notes and model output.

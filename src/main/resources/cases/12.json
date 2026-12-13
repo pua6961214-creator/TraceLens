@@ -1,6 +1,0 @@
-{
-  "title": "缺少上下文 · 仅有警告",
-  "log": "[WARNING] deprecated API usage\nBUILD FAILURE",
-  "diff": "- // removed old comment",
-  "tests": ""
-}

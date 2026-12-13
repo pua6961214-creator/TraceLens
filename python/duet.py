@@ -1,12 +1,10 @@
-"""Stateless, bounded two-role investigation. Java persists the board between turns."""
+"""Stateless, bounded two-role investigation. The graph checkpoints each turn."""
 from __future__ import annotations
+import http.client
 import json
 import os
 import re
-import threading
-import time
 import urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MODEL = os.getenv("TL_MODEL_URL", "http://127.0.0.1:18788").rstrip("/")
 REVIEW = os.getenv("TL_REVIEW_URL", "http://127.0.0.1:18789").rstrip("/")
@@ -17,7 +15,7 @@ MODEL_NAMES = {
     "reviewer": os.getenv("TL_REVIEW_NAME", "Qwen2.5-0.5B-Instruct"),
 }
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-SLOTS = threading.BoundedSemaphore(2)
+
 
 LABELS = ("compile", "dependency", "test", "jdk", "unknown")
 DESCRIPTIONS = {
@@ -81,16 +79,8 @@ def opinion_schema(lines, options, *, bounded=False):
 
 
 def complete(endpoint, body):
-    """Model endpoints are chosen locally. Never forward a destination from the input."""
-    req = urllib.request.Request(endpoint + "/v1/chat/completions", data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json"})
-    started = time.monotonic()
-    with HTTP.open(req, timeout=32) as resp:
-        obj = json.load(resp)
-    usage = obj["usage"]
-    return obj["choices"][0]["message"]["content"], {
-        "input": usage["prompt_tokens"], "output": usage["completion_tokens"],
-        "ms": round((time.monotonic() - started) * 1000)}
+    from models import complete as invoke
+    return invoke(endpoint, body, timeout=32)
 
 
 def infer(role, lines, options, history):
@@ -163,14 +153,14 @@ def resolve(board):
 
 
 def reviewer_ready():
-    # Check the server's own alias, not just an open port. The Java side checks
+    # Check the server's own alias, not just an open port. The application checks
     # the primary model independently, including when the reviewer is offline.
     if REVIEW == MODEL:
         return False
     try:
         with HTTP.open(REVIEW + "/v1/models", timeout=0.45) as resp:
             return any(row["id"] == REVIEW_ALIAS for row in json.load(resp)["data"])
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
         return False
 
 
@@ -306,56 +296,3 @@ def chat(request):
     if not answer.strip():
         raise ValueError("empty answer")
     return {"answer": answer.strip()}
-
-
-# Keep local module imports working in Python's isolated (-I) mode.
-import sys
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-if __name__ == "__main__":
-    sys.modules["duet"] = sys.modules[__name__]
-import pilot
-
-
-class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
-
-    def send(self, code, obj):
-        data = json.dumps(obj, ensure_ascii=False).encode()
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-    def do_GET(self):
-        if self.path == "/health":
-            self.send(200, {"service": "tracelens-duet", "version": 3, "council": reviewer_ready(), "strong":pilot.ready(pilot.STRONG), "primaryName":pilot.STRONG.name})
-        else:
-            self.send(404, {})
-
-    def do_POST(self):
-        actions = {"/turn": turn, "/resolve": lambda p: resolve(p["history"]),
-                   "/council": council, "/chat": chat, "/pilot":pilot.opinion, "/patch":pilot.patch, "/followup":pilot.followup}
-        if self.path not in actions:
-            return self.send(404, {})
-        if not SLOTS.acquire(blocking=False):
-            return self.send(503, {"error": "busy"})
-        try:
-            self.connection.settimeout(38)
-            n = int(self.headers.get("Content-Length", 0))
-            if not 0 < n <= 500000:
-                return self.send(413, {})
-            payload = json.loads(self.rfile.read(n))
-            result = actions[self.path](payload)
-            self.send(200, result)
-        except (KeyError, ValueError, TypeError, AttributeError, IndexError):
-            self.send(422, {"error": "invalid structured response or board"})
-        except OSError:
-            self.send(502, {"error": "model unavailable"})
-        finally:
-            SLOTS.release()
-
-
-if __name__ == "__main__":
-    ThreadingHTTPServer((os.getenv("TL_PY_BIND", "127.0.0.1"), 18791), Handler).serve_forever()

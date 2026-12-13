@@ -1,8 +1,0 @@
-class Parser {
-    String normalize(String text) {
-        return text.strip();
-    }
-    String heading(String title) {
-        return normalize(title);
-    }
-}

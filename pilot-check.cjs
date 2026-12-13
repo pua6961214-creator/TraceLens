@@ -1,5 +1,5 @@
 'use strict';
-// Real browser checks against local nodes. Run: node pilot-check.cjs [8791] [8792]
+// Real browser checks against local FastAPI nodes. node pilot-check.cjs [--smoke] [8887] [peer-port]
 const {chromium}=require('playwright-core');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
@@ -10,8 +10,11 @@ function origin(input){
  assert(['127.0.0.1','localhost','[::1]'].includes(url.hostname),'Only local nodes are supported');
  return url.origin;
 }
-const A=origin(process.argv[2]||'8791'),B=origin(process.argv[3]||'8792');
-const reports=path.join(__dirname,'reports');
+const quick=process.argv.includes('--smoke');
+const args=process.argv.slice(2).filter(value=>value!=='--smoke');
+const A=origin(args[0]||'8887'),B=origin(args[1]||A);
+const reports=path.join(__dirname,quick?'data':'reports');
+const privateUI='#jobs, #count {opacity:0 !important}';
 const errors=[];
 const jobs={};
 const timeout=400000;
@@ -34,7 +37,7 @@ async function open(browser,node,id){
  page.setDefaultTimeout(25000);
  page.on('pageerror',error=>errors.push(error.message));
  await page.goto(node+(id?'/#'+id:'/'));
- await page.locator('#sample option[value="1"]').waitFor({state:'attached'});
+ await page.locator('#sample option[value="0"]').waitFor({state:'attached'});
  if(id)await page.locator('#run').filter({hasText:code(id)}).waitFor();
  return page;
 }
@@ -54,12 +57,12 @@ async function run(page,node,mode){
  return final;
 }
 async function screenshot(page,history,name){
- const masks=[page.locator('#jobs')];
+ const masks=[];
  if(history.some(e=>e.name==='recall'&&JSON.parse(e.detail).some(n=>!n.id?.startsWith('builtin-')))){
   for(const selector of ['#hits','#roles','#findings','#reason','#verify','#messages'])masks.push(page.locator(selector));
  }
  await page.evaluate(()=>window.scrollTo(0,0));
- await page.screenshot({path:path.join(reports,name+'-ui.png'),fullPage:true,mask:masks,maskColor:'#122334'});
+ await page.screenshot({path:path.join(reports,name+'-ui.png'),fullPage:true,style:privateUI,mask:masks,maskColor:'#122334'});
  await page.setViewportSize({width:390,height:844});
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),name+' mobile overflow');
  await page.setViewportSize({width:1440,height:1050});
@@ -72,12 +75,36 @@ async function blackboard(page,id){
  assert(await page.locator('#planRows .planitem').count()>0,'No plan for '+id);
  assert(await page.locator('#board .rolecard').count()>=2,'Missing independent opinions for '+id);
 }
+async function smoke(browser,page){
+ await page.click('#new');
+ await page.selectOption('#mode','rules');
+ await page.selectOption('#sample','0');
+ assert.match(await page.inputValue('#log'),/NameError: name 'normalize'/);
+ const job=await run(page,A,'rules');
+ assert.equal(job.report.finding.label,'compile');
+ for(const ref of ['L4','D2'])assert.ok(job.report.evidence[ref],'Missing evidence '+ref);
+ const peer=await open(browser,B,job.id);
+ await peer.locator('.step.done').waitFor();
+ assert.equal(await peer.locator('#reason').textContent(),job.report.finding.diagnosis);
+ const history=await get(jobUrl(B,job.id)+'/history');
+ assert.equal(history.at(-1).name,'done');
+ await screenshot(peer,history,'rules');
+ if(await peer.isEnabled('#launchRepair')){
+  await peer.click('#launchRepair');
+  assert.equal(await peer.inputValue('#repairSample'),'mixed');
+  const sample=fs.readFileSync(path.join(__dirname,'examples','repair','main.py'),'utf8');
+  assert.equal((await peer.inputValue('#pythonSource')).trim(),sample.trim().replaceAll('\r\n','\n'));
+  assert.equal(await peer.inputValue('#expectedOutput'),'5');
+  await peer.screenshot({path:path.join(reports,'repair-form.png'),style:privateUI});
+ }
+ console.log('Verified rules, replay and mobile layout without model inference');
+}
 async function pilot(browser,page){
  await page.click('#new');
  assert.equal(await page.inputValue('#mode'),'pilot','Dynamic investigation should be the default');
- await page.selectOption('#sample','1');
+ await page.selectOption('#sample','0');
  assert.match(await page.inputValue('#log'),/normalize/);
- await page.fill('#name','动态协作 · 解析器方法改名');
+ await page.fill('#name','动态协作 · Python 函数改名');
  const job=await run(page,A,'pilot');
  await blackboard(page,job.id);
  const peer=await open(browser,B,job.id);
@@ -94,10 +121,10 @@ async function pilot(browser,page){
 async function repair(page){
  await page.click('#launchRepair');
  assert.equal(await page.inputValue('#mode'),'repair');
- await page.selectOption('#repairSample','compile');
- assert.match(await page.inputValue('#javaSource'),/oldName\(\)/);
- assert.equal(await page.inputValue('#expectedOutput'),'OK');
- await page.fill('#name','Docker 修复验证 · 旧方法调用');
+ await page.selectOption('#repairSample','mixed');
+ assert.match(await page.inputValue('#pythonSource'),/old_sum\(2, 3\)/);
+ assert.equal(await page.inputValue('#expectedOutput'),'5');
+ await page.fill('#name','Docker 修复验证 · Python 调用与计算错误');
  const job=await run(page,B,'repair');
  const history=await get(jobUrl(B,job.id)+'/history');
  await page.locator('#checks .check').first().waitFor();
@@ -106,16 +133,21 @@ async function repair(page){
  const patches=history.filter(e=>e.name==='patch').map(e=>JSON.parse(e.detail));
  console.log('Docker checks',job.id,runs.map(r=>r.status),'patch count',patches.length);
  assert.equal(job.report.finding.label,'fixed','Repair was not verified');
- assert.equal(runs[0]?.status,'compile_error');
+ assert.equal(runs[0]?.status,'runtime_error');
  assert.equal(runs.at(-1)?.status,'passed');
+ assert.equal(runs.at(-1).output.trim(),'5');
  assert.ok(patches.length>0,'No patch generated');
  assert.equal(runs.at(-1).attempt,patches.at(-1).attempt);
  assert.equal((await page.locator('#sourceView').textContent()),patches.at(-1).source);
- assert.match(await page.locator('#patchView').innerText(),/oldName/);
+ assert.ok(patches.some(edit=>/old_sum|sum_values/.test(edit.before)),'No edit to function name or call');
+ assert.ok((await page.locator('#patchView').innerText()).includes(patches.at(-1).after.trim()));
  for(const id of ['copySource','downloadSource']){
   assert(await page.locator('#'+id).isVisible(),id+' hidden');
   assert(await page.locator('#'+id).isEnabled(),id+' disabled');
  }
+ const [download]=await Promise.all([page.waitForEvent('download'),page.click('#downloadSource')]);
+ assert.equal(download.suggestedFilename(),'main.py');
+ assert.equal(fs.readFileSync(await download.path(),'utf8'),patches.at(-1).source);
 }
 async function retrieval(page){
  const title='数据库连接池耗尽';
@@ -160,6 +192,11 @@ async function retrieval(page){
  try{
   fs.mkdirSync(reports,{recursive:true});
   const page=await open(browser,A);
+  if(quick){
+   await smoke(browser,page);
+   assert.deepEqual(errors,[]);
+   return;
+  }
   const peer=await pilot(browser,page);
   await repair(peer);
   await retrieval(page);

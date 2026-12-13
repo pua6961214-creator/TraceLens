@@ -1,0 +1,6 @@
+{
+  "title": "Python · 条件表达式缺少冒号",
+  "log": "SyntaxError: expected ':'\n    if total > 0\n                ^",
+  "diff": "-if total > 0:\n+if total > 0",
+  "tests": ""
+}

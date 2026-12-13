@@ -14,10 +14,10 @@ import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_QUEUE = ROOT / "data" / "repair-queue"
-WSL = [str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "wsl.exe"),
-       "-d", "TraceLensLab", "-u", "root", "--exec", "docker"]
-IMAGE = "eclipse-temurin:21-jdk-alpine"
+DEFAULT_QUEUE = Path(os.environ.get("TL_REPAIR_QUEUE", ROOT / "data" / "repair-queue")).absolute()
+DOCKER = ([str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "wsl.exe"),
+           "-d", "TraceLensLab", "-u", "root", "--exec", "docker"] if os.name == "nt" else ["docker"])
+IMAGE = "python:3.12-alpine"
 REQUEST = re.compile(r"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.request\.json")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 LIMIT = 2200
@@ -27,10 +27,9 @@ TIMEOUT = 18
 SCRIPT = r"""
 set -u
 umask 077
-cat > Main.java || exit 90
+cat > main.py || exit 90
 printf '\nTL_BEGIN\n' >&2
-timeout -s KILL 8 javac -proc:none -J-Xmx96m -J-XX:ActiveProcessorCount=1 -J-XX:+UseSerialGC \
-  -J-Duser.language=en -J-Duser.country=US -encoding UTF-8 -d /tmp Main.java </dev/null
+timeout -s KILL 8 python -I -S -B -X utf8 -m py_compile main.py </dev/null
 rc=$?
 case "$rc" in
   0) ;;
@@ -38,9 +37,7 @@ case "$rc" in
   *) exit 11 ;;
 esac
 printf '\nTL_RUN\n' >&2
-timeout -s KILL 4 java -Dfile.encoding=UTF-8 -Duser.home=/tmp -XX:ActiveProcessorCount=1 \
-  -XX:+UseSerialGC -Xmx96m -Xss512k -XX:MaxMetaspaceSize=96m -XX:MaxDirectMemorySize=32m \
-  -XX:-UsePerfData -cp /tmp Main </dev/null
+timeout -s KILL 4 python -I -S -B -X utf8 main.py </dev/null
 rc=$?
 case "$rc" in
   0) exit 0 ;;
@@ -51,7 +48,7 @@ esac
 
 
 def command(name):
-    return WSL + [
+    return DOCKER + [
         "run", "--name", name, "--rm", "-i", "--pull=never", "--network=none",
         "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
         "--memory=320m", "--memory-swap=320m", "--cpus=1", "--pids-limit=72",
@@ -63,7 +60,7 @@ def command(name):
 
 
 def clean(text):
-    # Use the UTF-16 length limit too, for the Java consumer.
+    # The browser counts UTF-16 code units in the result panel.
     text = text.replace("\r\n", "\n").replace("\r", "\n").rstrip()
     return text.encode("utf-16-le", "replace")[:LIMIT * 2].decode("utf-16-le", "ignore")
 
@@ -74,7 +71,7 @@ def result(status, output, started):
 
 def _cleanup(name):
     try:
-        subprocess.run(WSL + ["rm", "-f", name], stdin=subprocess.DEVNULL,
+        subprocess.run(DOCKER + ["rm", "-f", name], stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        timeout=5, creationflags=NO_WINDOW)
     except (OSError, subprocess.TimeoutExpired):
@@ -134,12 +131,12 @@ def run(source: str, expected: str) -> dict:
     diagnostic = err.decode("utf-8", "replace").replace("\r\n", "\n")
     before, began, diagnostic = diagnostic.partition("\nTL_BEGIN\n")
     if not began or proc.returncode not in (0, 11, 12):
-        return result("infra_error", "Docker 未能完成验证，请检查 TraceLensLab 和 JDK 镜像。", started)
+        return result("infra_error", "Docker 未能完成验证，请检查容器服务和 Python 镜像。", started)
     if proc.returncode == 11:
         return result("compile_error", diagnostic, started)
     stdout = out.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n").rstrip()
     if proc.returncode == 12:
-        return result("runtime_error", diagnostic.partition("\nTL_RUN\n")[2] or stdout or "Java 非零退出。", started)
+        return result("runtime_error", diagnostic.partition("\nTL_RUN\n")[2] or stdout or "Python 非零退出。", started)
     target = expected.replace("\r\n", "\n").replace("\r", "\n").rstrip()
     if stdout != target:
         return result("mismatch", stdout, started)
@@ -212,10 +209,10 @@ def process(path: Path):
 
 def serve(queue: Path):
     prepare(queue)
-    if subprocess.run(WSL + ["image", "inspect", IMAGE], stdin=subprocess.DEVNULL,
+    if subprocess.run(DOCKER + ["image", "inspect", IMAGE], stdin=subprocess.DEVNULL,
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
                       creationflags=NO_WINDOW).returncode:
-        raise RuntimeError("Start Docker in TraceLensLab and load the JDK 21 image")
+        raise RuntimeError(f"Start Docker and load the {IMAGE} image")
     heartbeat = queue / "worker.heartbeat"
     stop_file = ROOT / "data" / "repair-worker.stop"
     done = threading.Event()

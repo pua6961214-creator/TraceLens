@@ -1,0 +1,6 @@
+{
+  "title": "Python · 函数改名后仍调用旧名称",
+  "log": "Traceback (most recent call last):\n  File \"parser.py\", line 8, in heading\n    return normalize(title)\nNameError: name 'normalize' is not defined",
+  "diff": "@@ parser.py @@\n-def normalize(value):\n+def clean(value):\n     return value.strip()",
+  "tests": ""
+}

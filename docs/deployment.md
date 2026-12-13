@@ -1,123 +1,157 @@
 # Run TraceLens locally
 
-[Project overview](../README.md) · [简体中文](../README_ZH.md) · [Compose services](../compose.yaml)
+[Project overview](../README.md) and [简体中文](../README_ZH.md)
 
-Choose the smallest setup that exercises what you want to see. The workbench is in Simplified Chinese. All commands below start in the repository root.
+The Python application serves both the FastAPI API and the Chinese workbench. LangGraph runs the diagnosis and repair workflows. Start with the standalone process for rules and replay, then add only the services you need. Run all commands from the repository root.
 
-| Setup | What you can try | Where to open it |
+| Setup | What runs | Where to open it |
 | --- | --- | --- |
-| Standalone JAR | Rules, evidence, job history and event replay in SQLite | [Local workbench](http://127.0.0.1:8787/) |
-| Two nodes without models | Shared MySQL jobs, Redis notifications and cross-node replay | [Node A](http://127.0.0.1:8791/) · [Node B](http://127.0.0.1:8792/) |
-| Full local stack | Model collaboration, retrieval, follow-up questions and Docker verification | [Node A](http://127.0.0.1:8791/) · [Node B](http://127.0.0.1:8792/) |
+| Standalone | One host process and a local SQLite database | [Workbench](http://127.0.0.1:8887/) |
+| Local cluster | Two host processes sharing MySQL and Redis in Docker | [Node A](http://127.0.0.1:8891/) and [Node B](http://127.0.0.1:8892/) |
+| Optional for either setup | Model servers for collaboration, retrieval and follow-ups, plus a separate Docker worker for Python repair | Use the same workbench |
 
-**Use a trusted local machine.** The workbench has no multi-user access control. Keep its ports on loopback. Redact secrets from logs, diffs and test data before submission. Stored jobs and exports can include source code, prompts and responses.
+Keep the services on loopback on a trusted machine. TraceLens has no multi-user authorization. Remove sensitive information before submitting logs, diffs, test results or source code. Database rows, chat history, repair requests and exported reports can all contain the submitted material.
 
-## 1. Run a diagnosis without a model
+## 1. Prepare Python 3.12
 
-Install JDK 21 and Maven 3.9.x. Check that `mvn -version` reports Java 21. The first build needs network access to Maven dependencies. After packaging, rules mode runs locally without model downloads, Python or Docker.
+Use the same project environment for all processes. Dependencies are pinned in [requirements.txt](../requirements.txt). The first installation needs network access.
 
-```sh
-mvn -B clean package
-java -jar target/tracelens.jar
-```
+**Windows PowerShell**
 
-Open [the workbench](http://127.0.0.1:8787/), select **新建诊断** (new diagnosis), choose **规则基线** (rules) and submit a built-in example with **开始诊断**. Inspect the cited log lines in the report. The [health endpoint](http://127.0.0.1:8787/api/health) should show `status=UP` and `storage=SQLite`. A fresh standalone installation normally has `redis=OFF` and disabled model features.
+~~~
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+~~~
 
-Use Ctrl+C to stop the foreground JAR. One instance owns the `data/` directory at a time. To run with a separate data directory and port, use `java -Dtracelens.data=data-demo -jar target/tracelens.jar --server.port=8788`.
+If you use uv to manage Python, you can create the environment with **uv venv --python 3.12 --seed .venv** and then use the same pip command.
 
-Windows users can alternatively run `.\start.ps1 -RulesOnly` and `.\stop.ps1`. Without the switch, the Windows launcher also checks for local model files in the sibling `tools` directory. Stop native model servers before starting Compose. They share ports.
+**Linux**
 
-## 2. Prepare the two-node environment
+~~~sh
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+~~~
 
-The supplied launchers target Windows x64, PowerShell, a local drive visible to WSL 2 and a dedicated distribution named **TraceLensLab**. Use the same JDK and Maven as above. The full repair path also requires **Python 3.11** with the Windows `py` launcher. Check it with `py -3.11 --version`.
+## 2. Check a standalone diagnosis
 
-The reference environment used Alpine Linux 3.22.8 with Docker Engine 28.3.3 and Compose 2.36.2 inside that distribution. Both application nodes share one MySQL instance and one Redis instance on the same host. This setup demonstrates task handoff, with no cross-host redundancy.
+Leave **TL_MYSQL_HOST** unset for SQLite. On Windows run **.\start.cmd** and use **.\stop.cmd** to stop the managed server. For a foreground process, run one of the following commands and stop it with Ctrl+C.
 
-Run `wsl.exe --list --verbose` first. If a suitable `TraceLensLab` already exists, skip the import and verify Docker below. The project uses the fixed Compose name `tracelens`. Running a second checkout on the same engine can reuse the original containers and database volume.
+~~~powershell
+.\.venv\Scripts\python.exe python/app.py
+~~~
 
-### Set up a fresh WSL distribution
+~~~sh
+.venv/bin/python python/app.py
+~~~
 
-With [WSL 2 installed](https://learn.microsoft.com/en-us/windows/wsl/install), use the [Microsoft distribution import procedure](https://learn.microsoft.com/en-us/windows/wsl/use-custom-distro). This example pins the [Alpine x86-64 root filesystem and its published checksum](https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/x86_64/). Choose an unused local install directory outside the repository.
+Open the [health endpoint](http://127.0.0.1:8887/api/health). Expect **status** to be UP, **runtime** to be LangChain + LangGraph, **storage** to be SQLite and **redis** to be OFF. The flags for optional features depend on available endpoints and the repair worker.
 
-```powershell
-$archive = Join-Path $env:TEMP 'alpine-minirootfs-3.22.8-x86_64.tar.gz'
-$lab = Join-Path $env:LOCALAPPDATA 'WSL\TraceLensLab'
-$url = 'https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/x86_64/alpine-minirootfs-3.22.8-x86_64.tar.gz'
-$digest = '2d7f46af9b7e86ad64ebeba3fe9b75b62dd5b259e708afb2ab21268f627696e5'
-if (Test-Path -LiteralPath $lab) { throw 'Choose a new installation path' }
-curl.exe -fSL $url -o $archive
-if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $digest) {
-    throw 'Download or checksum failed'
-}
-New-Item -ItemType Directory -Path $lab | Out-Null
-wsl.exe --import TraceLensLab $lab $archive --version 2
-if ($LASTEXITCODE -ne 0) { throw 'WSL import failed' }
-wsl.exe -d TraceLensLab -u root --exec apk add --no-cache docker docker-cli-compose
-```
+Open [the workbench](http://127.0.0.1:8887/), click **新建诊断**, select **规则基线** and a built-in example, then click **开始诊断**. Inspect the cited lines and the sequence of tools. This path needs neither Docker nor model weights.
 
-Check the [Alpine Docker installation](https://wiki.alpinelinux.org/wiki/Docker) and the repository mount from PowerShell. The shell scripts need LF line endings. The launcher can start the Docker daemon inside this distribution when needed.
+SQLite state lives in **data/tracelens-python.db**. To run an independent foreground instance, set **TL_DATA** to another private directory and **TL_PORT** to a free loopback port. Older databases are left in place. The optional [MCP bridge](../mcp/stdio.mjs) uses Node.js 20+ and reads **TL_PORT**, defaulting to 8887.
 
-```powershell
-wsl.exe -d TraceLensLab -u root --exec docker --version
+## 3. Check Docker for the cluster or repair
+
+On Linux, use a running Docker Engine and the Compose v2 plugin. The scripts use the Docker CLI available to the current user. The cluster launcher uses Compose's **--wait** option.
+
+On Windows, [cluster.py](../cluster.py) and the [verification worker](../python/sandbox_worker.py) use a WSL 2 distribution named **TraceLensLab**. Its Docker daemon must be running, Docker Compose must be available inside the distribution, and the repository must be on a drive visible to WSL. Check from PowerShell before proceeding.
+
+~~~powershell
+wsl.exe --list --verbose
+wsl.exe -d TraceLensLab -u root --exec docker info
 wsl.exe -d TraceLensLab -u root --exec docker compose version
-wsl.exe -d TraceLensLab -u root --exec ls cluster.sh compose.yaml
-```
+wsl.exe -d TraceLensLab -u root --cd "$PWD" --exec ls compose.yaml
+~~~
 
-### Check the cluster before downloading weights
+If the distribution is missing, provision it first or run the application and Docker together on Linux. The cluster launcher never imports a distribution or starts a Docker daemon.
 
-```powershell
-.\build.ps1
-.\cluster.ps1 start -RulesOnly -NoBrowser
-.\cluster.ps1 status
-Invoke-RestMethod http://127.0.0.1:8791/api/health
-Invoke-RestMethod http://127.0.0.1:8792/api/health
-.\cluster.ps1 verify
-```
+## 4. Run the two-node cluster
 
-The first start pulls container images. Expect `app-a` and `app-b`, each with `storage=MySQL` and `redis=UP`. Submit a rules job on one node and refresh the other to see the same report. The verify command recompiles a **fixed fixture** in a temporary container and prints `PASS: fixture recompiled`. It does not test model-generated patches.
+The [Compose file](../compose.yaml) defines only MySQL 8.4 and Redis 7.4. The project name is **tracelens_py**. MySQL listens on 127.0.0.1 port 13316 and Redis on port 16381. The launcher creates the credentials, waits for both services, and starts two Uvicorn processes in the project environment. On Windows you can use **.\cluster-start.cmd** and **.\cluster-stop.cmd** after setting up the environment.
 
-The launcher generates private credentials in `cluster.env`. Keep this file with its matching MySQL volume. Regenerating it does not rotate the database password. Never publish it, the volume, or raw Compose configuration output containing expanded passwords.
+~~~powershell
+.\.venv\Scripts\python.exe cluster.py start
+.\.venv\Scripts\python.exe cluster.py status
+Invoke-RestMethod http://127.0.0.1:8891/api/health
+Invoke-RestMethod http://127.0.0.1:8892/api/health
+~~~
 
-## 3. Enable local models and repair
+On Linux use **.venv/bin/python cluster.py start** and **.venv/bin/python cluster.py status**. You should see **py-a** on 8891 and **py-b** on 8892 with **storage=MySQL** and **redis=UP**. Both processes read the same job, event, chat, note and vector tables. The standalone SQLite history remains separate.
 
-Stop the test cluster before changing profiles. The [download script](../setup-model.ps1) fetches the Windows llama.cpp runtime and approximately 4.4 GB of weights. It checks SHA-256 hashes before use. Reserve additional disk space for images, dependencies and data, and enough WSL memory for all four model servers and the database. Review upstream model terms before use.
+Each node has two job workers. The launcher sets **TL_LEASE_MS** to 12000. A separate thread renews the active lease every four seconds. A later attempt can reuse committed graph state after the previous lease expires. A model call or container run that had not committed its result may repeat. Both nodes use the same host and database, so the recovery drill covers application-worker failures on one machine.
 
-```powershell
-.\cluster.ps1 stop
+### Check shared history and idempotency
+
+Run the following against the live Python cluster. It submits a single synthetic Python failure twenty times across both ports with one delivery key. The script checks the common job ID, a 409 conflict for changed input, equal event histories and SSE resume. It leaves one demonstration job in the workbench. No model call is required.
+
+~~~powershell
+.\.venv\Scripts\python.exe tests/cluster_check.py --web
+~~~
+
+### Optional recovery drill
+
+Use an idle development cluster. This drill temporarily stops the Python cluster's Redis container. It requires both Python web ports to be free and refuses to proceed if queued or running jobs are present. Allow running jobs to finish before stopping the nodes.
+
+~~~powershell
+.\.venv\Scripts\python.exe cluster.py stop
+.\.venv\Scripts\python.exe tests/cluster_check.py --inject
+.\.venv\Scripts\python.exe cluster.py start
+~~~
+
+The [drill](../tests/cluster_check.py) brings up the database containers, then runs the rules graph with two independent Store instances. It interrupts the first execution after the log checkpoint and lets its 12-second lease expire. The second instance resumes at verification. The drill checks that a late write fails, tests concurrent chat writes, stops Redis briefly, and runs another diagnosis using MySQL. It restores Redis and removes its own synthetic jobs after success. The command **cluster.py infra** starts the databases alone.
+
+### State and shutdown
+
+- **data/py-cluster/cluster.env** contains generated passwords. Keep the file with the matching MySQL volume. Regenerating it will not change an initialized database password. Do not publish the file or expanded Compose configuration.
+- **data/py-cluster/py-a.log** and **py-b.log** record startup errors. Check **web-check.json** and **check.json** in the same directory for the most recent successful exercises.
+- Use **python cluster.py stop** from the activated environment to request node shutdown, then stop MySQL and Redis. The SQL volume is retained. The command leaves the independent standalone server, model servers and repair worker running.
+- Use a single checkout for each running stack. A second checkout with the same Compose project name can reuse the containers and volume while generating different credentials.
+
+## 5. Reuse or start local inference
+
+If compatible endpoints already run on the defaults, reuse them. Check the model IDs with **GET /v1/models** on each base URL. An API health response alone does not prove that two distinct models answered a job. Check the model names in the job's route events.
+
+| Role | Default loopback port | Expected model ID | Base URL setting |
+| --- | --- | --- | --- |
+| Ministral 3 3B | 18793 | tracelens-strong | TL_STRONG_URL |
+| Qwen2.5-Coder 1.5B | 18788 | tracelens-qwen | TL_MODEL_URL |
+| Qwen2.5 0.5B | 18789 | tracelens-review | TL_REVIEW_URL |
+| Qwen3 embeddings | 18790 | tracelens-embed | TL_EMBED_URL |
+
+Set overrides before launching the application processes. Supply the base URL without **/v1**. For example, the default **TL_MODEL_URL** is **http://127.0.0.1:18788**. A missing embedding endpoint leaves keyword search available. The [routing code](../python/pilot.py) also supports a custom **TL_STRONG_ALIAS**.
+
+To start your own [model containers](../compose.models.yaml), first verify that all four ports are free. The [download script](../setup-model.ps1) checks the weights and writes them under the sibling **../tools/** directory. On Windows with Docker inside TraceLensLab, use the following commands.
+
+~~~powershell
 .\setup-model.ps1
-.\cluster.ps1 start -NoBrowser
-.\cluster.ps1 status
-```
+wsl.exe -d TraceLensLab -u root --cd "$PWD" --exec docker compose -f compose.models.yaml up -d
+~~~
 
-Weights live in **`../tools/`**, beside the repository. Startup chooses Compose profiles based on file presence. The full stack uses nine persistent containers plus a separate Windows verification worker.
+For a Linux Docker host, place the same verified **qwen.gguf**, **review.gguf**, **strong.gguf** and **embed.gguf** files under **../tools/**, then run the command below.
 
-| File or service | Purpose | Host port |
-| --- | --- | --- |
-| `qwen.gguf` | Qwen2.5-Coder 1.5B | 18788 |
-| `review.gguf` | Qwen2.5 0.5B | 18789 |
-| `embed.gguf` | Qwen3-Embedding 0.6B | 18790 |
-| Python service | Model routing and collaboration | 18791 |
-| `strong.gguf` | Ministral 3 3B | 18793 |
+~~~sh
+docker compose -f compose.models.yaml up -d
+~~~
 
-```powershell
-foreach ($port in 8791, 8792) {
-    Invoke-RestMethod "http://127.0.0.1:$port/api/health" |
-        Select-Object node,storage,redis,qwen,duet,council,strong,pilot,embedding,repair
-}
-```
+Allow the model servers to load their weights, then refresh the workbench. Check **pilot**, **council** and **embedding** in the health response. To stop only the model project you launched, use **docker compose -f compose.models.yaml stop** in the same Docker environment. Leave independently managed endpoints alone.
 
-Check the individual feature flags on **both** nodes. For the full stack, all listed flags after `redis` should be true. In **新建诊断**, select **动态协作** for a model-backed diagnosis. To verify the worker, open **Java 修复** and run a single `Main.java` with an expected standard output. Check the last sandbox event to see whether the output matched.
+## 6. Verify Python patches in Docker
 
-The [worker](../python/sandbox_worker.py) runs one temporary container per check. It expects a standalone program with no input or external dependencies. Limits include 16,000 source characters, 2,000 expected-output characters, 8 seconds for compilation and 4 seconds for execution. Output comparison normalizes newlines and ignores trailing whitespace. Test additional inputs before adopting a proposed patch.
+One trusted host worker can serve the standalone process and both cluster nodes. It uses **data/repair-queue/** by default. Start one worker per queue. If it is already running, skip the launch. The model must also be online for the UI to enable **修复验证**.
 
-## Operations and troubleshooting
+~~~powershell
+wsl.exe -d TraceLensLab -u root --exec docker pull python:3.12-alpine
+.\repair-start.ps1
+~~~
 
-| Symptom | What to check |
-| --- | --- |
-| No model features | Check all four sibling files and host port conflicts. Stop the stack before switching profiles. |
-| Repair unavailable | Check `py -3.11 --version`, `data/repair-worker.err` and the local `eclipse-temurin:21-jdk-alpine` image in TraceLensLab. The worker disables pulls. After fixing the issue, use `.\repair-stop.ps1` then `.\repair-start.ps1`. |
-| WSL cannot see scripts | Run from the repository root on a WSL-mounted Windows drive. Check the distribution name, working directory, and LF line endings. |
-| Slow start | Check `.\cluster.ps1 status` and available WSL memory. For a smaller demo, stop the stack and restart with `-RulesOnly`. |
-| Changes missing after rebuilding | Stop local launchers and Compose first, run `.\build.ps1`, then start again. Containers mount the packaged JAR read-only. |
+On Linux, run the worker in a separate foreground terminal.
 
-Use `.\cluster.ps1 stop` to stop all profiles and the verification worker while retaining the database. Next time, `.\cluster-start.cmd` launches the stack with available models and opens the browser.
+~~~sh
+docker pull python:3.12-alpine
+.venv/bin/python python/sandbox_worker.py
+~~~
+
+Refresh the page, check **repair=true** in the health response and submit the single-file example. The worker checks syntax and runs each version in a fresh, network-disabled container with a read-only root, a non-root user, one CPU, 320 MiB of memory and a bounded temporary directory. A passing result covers the supplied stdout assertion. Inspect the patch and run additional tests before applying it.
+
+Stop the managed Windows worker with **.\repair-stop.ps1** or use Ctrl+C for a foreground worker. Wait for repair tasks to finish first. If customizing **TL_REPAIR_QUEUE**, set the same absolute directory for every application process and run the worker directly. The Windows management scripts expect the default queue.

@@ -2,12 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, python-langgraph]
   pull_request:
   workflow_dispatch:
     inputs:
       sandbox:
-        description: Run disposable Java containers on the Linux runner
+        description: Run Python samples in disposable Docker containers
         type: boolean
         default: false
 
@@ -15,91 +15,55 @@ permissions:
   contents: read
 
 jobs:
-  java:
-    name: Java 21 · build and smoke test
+  python:
+    name: Python 3.12, LangGraph, HTTP, SSE and MCP
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      TL_PORT: '8887'
+      TL_EMBED_URL: ''
+      PYTHONUTF8: '1'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
-          distribution: temurin
-          java-version: '21'
-          cache: maven
-      - name: Test and package
-        run: mvn -B -ntp -DfailIfNoTests=true verify
-      - name: Serve the packaged UI and diagnose a fixture without a model
+          python-version: '3.12'
+          cache: pip
+      - name: Install dependencies and run offline tests
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pytest -q
+      - name: Verify the local workbench without model weights
         shell: bash
         run: |
           set -euo pipefail
-          base=http://127.0.0.1:8787
-          java -Dtracelens.data="$RUNNER_TEMP/tracelens" -jar target/tracelens.jar &
+          node -e "if (parseInt(process.versions.node) < 20) throw Error('Node 20+ required')"
+          python python/app.py &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
-          curl -fsS --retry 24 --retry-connrefused --retry-delay 2 --max-time 10 "$base/" | grep -F 'TraceLens'
-          curl -fsS "$base/api/health" | jq -e '.status == "UP" and .storage == "SQLite"'
-          job=$(curl -fsS -H 'Content-Type: application/json' --data-binary @src/main/resources/cases/01.json \
-            "$base/api/jobs?mode=rules" | jq -er '.id')
-          for attempt in {1..30}; do
-            report=$(curl -fsS "$base/api/jobs/$job")
-            if jq -e '.status != "QUEUED" and .status != "RUNNING"' <<<"$report" >/dev/null; then
-              break
-            fi
-            sleep 1
-          done
-          jq -e '.status == "SUCCEEDED" and .report.finding.label == "compile"' <<<"$report"
-
-  python:
-    name: Python 3.11 · offline tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.11'
-      - name: Run unittest discovery and require at least one executed test
-        run: |
-          python -B - <<'PY'
-          import unittest
-          suite = unittest.defaultTestLoader.discover("python")
-          result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.testsRun <= len(result.skipped):
-              raise SystemExit(1)
-          PY
+          curl -fsS --retry 15 --retry-connrefused --retry-delay 2 --max-time 12 \
+            "http://127.0.0.1:$TL_PORT/api/health" | jq -e '.status == "UP" and .storage == "SQLite"'
+          node integration.mjs
+          node evaluate.mjs rules
 
   sandbox:
-    name: Optional · real Docker checks
+    name: Optional real Docker checks
     if: github.event_name == 'workflow_dispatch' && inputs.sandbox
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
-          python-version: '3.11'
-      - name: Preload the JDK image for the worker
-        run: docker pull eclipse-temurin:21-jdk-alpine
-      - name: Run the worker's container tests with native Docker
+          python-version: '3.12'
+      - name: Preload the worker image and exercise the real verification process
         working-directory: python
         env:
           TL_RUN_SANDBOX_TESTS: '1'
         run: |
-          python -B - <<'PY'
-          import unittest
-          import sandbox_worker
-          from test_sandbox_worker import RealContainerTests
-
-          # Linux runners invoke Docker directly. Keep the worker's flags and real subprocesses.
-          sandbox_worker.WSL = ["docker"]
-          suite = unittest.defaultTestLoader.loadTestsFromTestCase(RealContainerTests)
-          result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.skipped or not result.testsRun:
-              raise SystemExit(1)
-          PY
+          docker pull python:3.12-alpine
+          python -B -m unittest -v test_sandbox_worker.RealContainerTests

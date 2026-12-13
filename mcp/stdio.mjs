@@ -1,6 +1,8 @@
 // Minimal, local-only MCP stdio bridge. Requires Node 20+. Never reads files or accepts arbitrary URLs.
 import {createInterface} from 'node:readline';
-const root='http://127.0.0.1:8787/api/jobs';
+const port=Number(process.env.TL_PORT ?? '8887');
+if(!Number.isInteger(port)||port<1||port>65535)throw Error('Invalid TL_PORT');
+const root='http://127.0.0.1:'+port+'/api/jobs';
 const str={type:'string'};
 const schema=(properties,required)=>({type:'object',properties,required,additionalProperties:false});
 const tools=[

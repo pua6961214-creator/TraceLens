@@ -1,6 +1,0 @@
-{
-  "title": "编译失败 · 返回值类型",
-  "log": "src/Length.java:7: error: incompatible types: String cannot be converted to int\n  return text;\n1 error",
-  "diff": "- return text.length();\n+ return text;",
-  "tests": ""
-}

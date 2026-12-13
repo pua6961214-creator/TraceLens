@@ -1,41 +1,60 @@
-// Run the actual Qwen tool routing + validation flow on the 12 labelled cases; keep demo history separate.
-import {spawn} from 'node:child_process';
-import {once} from 'node:events';
-import {mkdtempSync,existsSync,readFileSync,writeFileSync,mkdirSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
+// Node 20+. Evaluate labelled development fixtures on an already-running API.
+// Usage: node evaluate.mjs [rules|agent|pilot|duet|council|qwen]
+import {randomUUID} from 'node:crypto';
+import {readFileSync, writeFileSync, mkdirSync} from 'node:fs';
 import {setTimeout as delay} from 'node:timers/promises';
-process.chdir(fileURLToPath(new URL('.',import.meta.url)));
-const path=mkdtempSync(resolve('target','evaluation-'));
-const java='C:/Program Files/Java/jdk-21/bin/java.exe';
-const base='http://127.0.0.1:18790/api/';
-if(await fetch(base+'health').catch(()=>null))throw Error('Test port occupied');
-const child=spawn(existsSync(java)?java:'java',['-Xmx384m','-Dtracelens.data='+path,'-jar','target/tracelens.jar','--server.port=18790'],{windowsHide:true,stdio:'ignore'});
-const json=async(url,opts)=>{let r=await fetch(base+url,opts);if(!r.ok)throw Error(url+' '+r.status);return r.json()};
-const items=[];
-try{
- mkdirSync('reports',{recursive:true});
- let online=false;
- for(let i=0;i<100;i++){try{online=(await json('health')).qwen;break}catch{await delay(200)}}
- if(!online)throw Error('Need local Qwen service on port 18788');
- const fixtures=await json('samples');
- for(const label of JSON.parse(readFileSync('src/main/resources/labels.json','utf8'))){
-  const data=fixtures[parseInt(label.file,10)];
-  const job=await json('jobs?mode=agent',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
-  let j=job;
-  for(let i=0;i<500&&['QUEUED','RUNNING'].includes(j.status);i++){await delay(300);j=await json('jobs/'+job.id)}
-  const events=await json('jobs/'+job.id+'/history');
-  const f=j.report?.finding;
-  const row={input:label.file,status:j.status,expected:label.label,actual:f?.label??null,labelMatch:f?.label===label.label,
-     requiredCitations:label.required.every(x=>f?.evidence.includes(x)),guardUsed:events.some(e=>e.name==='guard'),
-     ms:j.report?.millis,events:events.map(e=>e.name),report:j.report,error:j.error};
+
+const mode = process.argv[2] ?? 'rules';
+if (!['rules', 'agent', 'pilot', 'duet', 'council', 'qwen'].includes(mode)) {
+  throw Error('Pass a supported diagnosis mode');
+}
+const port = Number(process.env.TL_PORT ?? '8887');
+if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('Invalid TL_PORT');
+const root = 'http://127.0.0.1:' + port + '/api/';
+async function json(path, opts = {}) {
+  const response = await fetch(root + path, {signal: AbortSignal.timeout(15000), ...opts});
+  if (!response.ok) throw Error(path + ' HTTP ' + response.status);
+  return response.json();
+}
+const out = new URL('./reports/', import.meta.url);
+mkdirSync(out, {recursive: true});
+const labels = JSON.parse(readFileSync(new URL('./cases/labels.json', import.meta.url), 'utf8'));
+const fixtures = await json('samples');
+const items = [];
+for (const label of labels) {
+  const sample = fixtures[Number.parseInt(label.file, 10)];
+  if (!sample) throw Error('Missing fixture ' + label.file);
+  const start = Date.now();
+  let job = await json('jobs?mode=' + mode, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'Idempotency-Key': randomUUID()},
+    body: JSON.stringify(sample),
+  });
+  while (['QUEUED', 'RUNNING'].includes(job.status) && Date.now() - start < 720000) {
+    await delay(250);
+    job = await json('jobs/' + job.id);
+  }
+  const ms = Date.now() - start;
+  const events = await json('jobs/' + job.id + '/history');
+  const finding = job.report?.finding;
+  const status = ['QUEUED', 'RUNNING'].includes(job.status) ? 'TIMEOUT' : job.status;
+  const row = {
+    input: label.file, id: job.id, status, expected: label.label, actual: finding?.label ?? null,
+    labelMatch: finding?.label === label.label,
+    requiredCitations: label.required.every(ref => finding?.evidence.includes(ref)),
+    guardUsed: events.some(e => e.name === 'guard'), ms,
+    events: events.map(e => e.name), report: job.report, error: job.error,
+  };
   items.push(row);
-  const summary={total:items.length,complete:items.filter(x=>x.status==='SUCCEEDED').length,
-   correctLabel:items.filter(x=>x.labelMatch).length,requiredCitations:items.filter(x=>x.requiredCitations).length,
-   guardUsed:items.filter(x=>x.guardUsed).length};
-  console.log(label.file,JSON.stringify(summary));
-  writeFileSync('reports/evaluation.json',JSON.stringify({mode:'agent + deterministic guards',summary,items},null,2));
- }
-}finally{
- if(child.exitCode===null&&child.signalCode===null){const done=once(child,'exit');child.kill();await done}
+  const summary = {
+    total: items.length, complete: items.filter(x => x.status === 'SUCCEEDED').length,
+    correctLabel: items.filter(x => x.labelMatch).length,
+    requiredCitations: items.filter(x => x.requiredCitations).length,
+    guardUsed: items.filter(x => x.guardUsed).length,
+  };
+  console.log(label.file, JSON.stringify(summary));
+  writeFileSync(new URL('evaluation-' + mode + '.json', out), JSON.stringify({mode, summary, items}, null, 2));
+}
+if (!items.length || items.some(x => x.status !== 'SUCCEEDED' || !x.labelMatch || !x.requiredCitations)) {
+  process.exitCode = 1;
 }

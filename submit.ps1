@@ -13,6 +13,7 @@ function Read-BuildArtifact([string]$path) {
 }
 $data=[ordered]@{title=$Title;log=Read-BuildArtifact $LogPath;diff=Read-BuildArtifact $DiffPath;tests=Read-BuildArtifact $TestsPath}
 $body=[Text.Encoding]::UTF8.GetBytes(($data | ConvertTo-Json -Compress))
-$url='http://127.0.0.1:8787/api/jobs'
+$port=if ($env:TL_PORT) { [int]$env:TL_PORT } else { 8887 }
+$url="http://127.0.0.1:$port/api/jobs"
 $job=Invoke-RestMethod -Method Post -Uri ($url+'?mode='+$Mode) -ContentType 'application/json; charset=utf-8' -Headers @{'Idempotency-Key'=$Delivery} -Body $body
-Write-Output ("http://127.0.0.1:8787/#"+$job.id)
+Write-Output ("http://127.0.0.1:$port/#"+$job.id)

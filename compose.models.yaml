@@ -1,0 +1,32 @@
+name: tracelens-python-models
+services:
+  model:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    command: ["-m","/models/qwen.gguf","-c","4096","-np","1","-t","3","--host","0.0.0.0","--port","8080","--alias","tracelens-qwen","--no-webui"]
+    volumes:
+      - ../tools/qwen.gguf:/models/qwen.gguf:ro
+    ports: ["127.0.0.1:18788:8080"]
+    mem_limit: 1900m
+    restart: unless-stopped
+  review:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    command: ["-m","/models/review.gguf","-c","4096","-np","1","-t","2","--host","0.0.0.0","--port","8080","--alias","tracelens-review","--no-webui"]
+    volumes:
+      - ../tools/review.gguf:/models/review.gguf:ro
+    ports: ["127.0.0.1:18789:8080"]
+    mem_limit: 1100m
+    restart: unless-stopped
+  strong:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    command: ["-m","/models/strong.gguf","-c","6144","-np","1","-t","4","--host","0.0.0.0","--port","8080","--alias","tracelens-strong","--no-webui"]
+    volumes: ["../tools/strong.gguf:/models/strong.gguf:ro"]
+    ports: ["127.0.0.1:18793:8080"]
+    mem_limit: 3100m
+    restart: unless-stopped
+  embed:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    command: ["-m","/models/embed.gguf","--embedding","--pooling","last","-c","2048","-b","1024","-ub","1024","-np","1","-t","2","--host","0.0.0.0","--port","8080","--alias","tracelens-embed","--no-webui"]
+    volumes: ["../tools/embed.gguf:/models/embed.gguf:ro"]
+    ports: ["127.0.0.1:18790:8080"]
+    mem_limit: 1150m
+    restart: unless-stopped

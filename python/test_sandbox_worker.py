@@ -30,10 +30,12 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(args[args.index("--user")+1], "65534:65534")
         for opt in ("--volume", "--mount", "-v", "--privileged"):
             self.assertNotIn(opt, args)
-        self.assertIn("-proc:none", args[-1])
+        self.assertIn("python:3.12-alpine", args)
+        self.assertIn("-I -S -B", args[-1])
+        self.assertIn("py_compile main.py", args[-1])
 
     def test_atomic_response_only_once(self):
-        obj = {"source": "class Main {}", "expected": "你好"}
+        obj = {"source": "print('你好')", "expected": "你好"}
         self.request.write_text(json.dumps(obj), encoding="utf8")
         returned = dict(status="passed", output="你好", ms=17)
         with patch.object(worker, "run", return_value=returned) as run:
@@ -57,7 +59,7 @@ class BrokerTests(unittest.TestCase):
 
     def test_refuses_links(self):
         original = self.q / "original"
-        original.write_text('{"source":"class Main {}","expected":"x"}')
+        original.write_text('{"source":"pass","expected":"x"}')
         self.request.hardlink_to(original)
         self.assertFalse(worker.safe_file(self.request))
         self.assertFalse(worker.process(self.request))
@@ -73,22 +75,21 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(len(worker.clean("🚀"*3000)), 1100)
 
 
-@unittest.skipUnless(os.getenv("TL_RUN_SANDBOX_TESTS") == "1", "requires WSL Docker and local JDK image")
+@unittest.skipUnless(os.getenv("TL_RUN_SANDBOX_TESTS") == "1", "requires Docker and a local Python image")
 class RealContainerTests(unittest.TestCase):
     def test_checks(self):
         cases = [
-            ('System.out.println("你好");', '你好\r\n', 'passed'),
-            ('System.out.println(new java.io.File("/var/run/docker.sock").exists());', 'false', 'passed'),
-            ('System.out.println(missing());', '', 'compile_error'),
-            ('System.out.print(12);', '13', 'mismatch'),
-            ('throw new IllegalStateException("example");', '', 'runtime_error'),
-            ('Thread.sleep(9000);', '', 'timeout'),
-            ('for(int i=0;i<80000;i++) System.out.print("a");', '', 'runtime_error'),
+            ('print("你好")', '你好\r\n', 'passed'),
+            ('import os\nprint(os.path.exists("/var/run/docker.sock"), os.getuid())', 'False 65534', 'passed'),
+            ('def missing_colon()\n    pass', '', 'compile_error'),
+            ('print(12)', '13', 'mismatch'),
+            ('missing_name()', '', 'runtime_error'),
+            ('import time\ntime.sleep(9)', '', 'timeout'),
+            ('print("a" * 80000)', '', 'runtime_error'),
         ]
         for statement, target, expected in cases:
             with self.subTest(expected=expected, statement=statement):
-                source = "class Main { public static void main(String[] a) throws Exception {" + statement + "} }"
-                result = worker.run(source, target)
+                result = worker.run(statement, target)
                 self.assertEqual(result["status"], expected, result)
                 self.assertLessEqual(len(result["output"]), worker.LIMIT)
 

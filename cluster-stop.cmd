@@ -1,4 +1,9 @@
 @echo off
-cd /d "%~dp0"
-powershell.exe -NoProfile -File "%~dp0cluster.ps1" stop
-if errorlevel 1 pause
+setlocal
+set "PYTHON=%~dp0.venv\Scripts\python.exe"
+if not exist "%PYTHON%" (
+    echo Missing .venv. Follow the Python setup in docs\deployment.md. 1>&2
+    exit /b 1
+)
+"%PYTHON%" -B "%~dp0cluster.py" stop
+exit /b %errorlevel%
