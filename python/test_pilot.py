@@ -70,3 +70,20 @@ class PilotTests(unittest.TestCase):
         self.assertIsNone(pilot.rename_evidence(dict(rows, D6="+def extract(y):")))
         self.assertIsNone(pilot.rename_evidence(dict(rows, D5="-def another(x):")))
         self.assertIsNone(pilot.rename_evidence(dict(rows, D6="", D8="+def extract(x):")))
+
+
+    def test_only_extract_unambiguous_values_from_records(self):
+        rows = {"L12": "NameError: name 'old_parser' is not defined", "D1": "@@ parser.py @@",
+                "D2": "-def old_parser(s):", "D3": "+def parse(s):"}
+        with patch.object(pilot, "route", side_effect=AssertionError):
+            req = dict(evidence=rows, finding={"evidence": ["L12", "D2"]})
+            self.assertEqual(pilot.followup(dict(req, question="未定义的名称是什么？"))["answer"], "old_parser")
+            self.assertEqual(pilot.followup(dict(req, question="哪些证据？只给编号"))["answer"], "L12、D2")
+        ambiguous = dict(rows, L13="NameError: name 'second' is not defined")
+        self.assertIsNone(pilot.extract_fact("缺失的函数名", {}, ambiguous))
+        self.assertIsNone(pilot.extract_fact("如何修复未定义名称？", {}, rows))
+        for ref in ["D1", "L81"]:
+            answer = pilot.check_direction("如何修复", "改用 parse，依据为 "+ref,
+                                           pilot.rename_evidence(rows), rows)
+            self.assertNotIn(ref, answer)
+            self.assertIn("从 old_parser 改为 parse", answer)

@@ -40,6 +40,12 @@ def record_demo(port, peer):
         raise RuntimeError("Chat history mismatch")
     if "较早对话摘要" not in turns[-1]["sources"]:
         raise RuntimeError("Missing older-turn summary")
+    if turns[0]["answer"].strip() != "normalize":
+        raise RuntimeError("Incorrect missing symbol")
+    if set(turns[2]["answer"].split("、")) != set(job["report"]["finding"]["evidence"]):
+        raise RuntimeError("Follow-up cited different evidence than the recorded diagnosis")
+    if "clean" not in turns[3]["answer"]:
+        raise RuntimeError("Missing replacement name")
     save_report("pilot-dialogue", dict(job=job, history=history, turns=turns))
 
 

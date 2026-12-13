@@ -85,6 +85,10 @@ Only [`sandbox_worker.py`](../python/sandbox_worker.py) launches Docker. The API
 
 `SUCCEEDED` means the workflow completed. `fixed` means the last version matched the supplied output after newline normalization and trimming trailing whitespace. An already passing original also qualifies. The [two-failure example](../examples/README.md) shows why a second input is useful.
 
+### Follow-up answers
+
+A chat turn belongs to one completed diagnosis. For simple requests for a missing symbol or a list of citations, [pilot.py](../python/pilot.py) can extract an exact answer from the recorded lines. The UI identifies this source. Other questions use the model with a bounded history. For a Python NameError accompanied by an adjacent definition rename with matching parameters, a narrow rule checks for reversed repair advice and unsupported line citations. Corrected replies carry a source marker. These checks cannot guarantee that a suggested change preserves program behavior.
+
 ## Recovery and deployment limits
 
 | Situation | Behavior |

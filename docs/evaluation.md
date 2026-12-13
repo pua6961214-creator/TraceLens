@@ -23,7 +23,7 @@ These results describe regression fixtures used during development. Estimating a
 
 ## Local migration checks
 
-On Windows with Python 3.12, the Docker opt-in suite passed 58 tests and 23 subtests. The optional browser check with two nodes recorded a three-round investigation with a label conflict. The final rule check linked L4 to D2. The repair example ran three versions, moving from a runtime error to an output mismatch to a passing result of 5. The browser also downloaded the corrected file and found the temporary Chinese note about database connection pool exhaustion using an English query. These are observations from individual runs with local model endpoints. Timing, proposed patches and model votes can vary.
+On Windows with Python 3.12, the Docker opt-in suite passed 59 tests and 23 subtests. The optional browser check with two nodes recorded a three-round investigation with a label conflict. The final rule check linked L4 to D2. The repair example ran three versions, moving from a runtime error to an output mismatch to a passing result of 5. The browser also downloaded the corrected file and found the temporary Chinese note about database connection pool exhaustion using an English query. These are observations from individual runs with local model endpoints. Timing, proposed patches and model votes can vary.
 
 The fault drill used a dedicated MySQL and Redis pair. After the first worker lost its lease, the second attempt finished the graph with just one logged read. A stale write was rejected. A job completed while Redis was offline, and the Redis status recovered after restart.
 
